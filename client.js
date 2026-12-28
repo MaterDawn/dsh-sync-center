@@ -1,0 +1,2091 @@
+window.__ModuleLoader__.load({
+  id: 'dsh-sync-center',
+  factory(require) {
+    const React = require('react');
+    const { useState, useEffect, useRef, useCallback, useMemo } = React;
+    const h = React.createElement;
+    const API_BASE = (() => {
+      const path = window.location && window.location.pathname ? window.location.pathname : '/';
+      return (path === '/dsh' || path.startsWith('/dsh/')) ? '/dsh/dsh-sync/api' : '/dsh-sync/api';
+    })();
+
+    const bus = {
+      open: false,
+      focusSessionId: '',
+      openSession: null,
+      listeners: new Set(),
+      setOpen(value, sessionId) {
+        this.open = Boolean(value);
+        if (sessionId) this.focusSessionId = sessionId;
+        else if (!this.open) this.focusSessionId = '';
+        for (const listener of [...this.listeners]) listener(this.open);
+      },
+      toggle() { this.setOpen(!this.open); },
+      subscribe(listener) { this.listeners.add(listener); return () => this.listeners.delete(listener); },
+    };
+
+    function normPathKey(p) {
+      if (!p) return '';
+      return String(p).replace(/[\\/]+/g, '/').replace(/\/+$/, '').toLowerCase();
+    }
+
+    function readViewMode() {
+      try {
+        const v = window.localStorage && window.localStorage.getItem('dsh-sync-view-mode');
+        return v === 'frames' ? 'frames' : 'compact';
+      } catch (_) { return 'compact'; }
+    }
+
+    function writeViewMode(mode) {
+      try { if (window.localStorage) window.localStorage.setItem('dsh-sync-view-mode', mode); } catch (_) { /* ignore */ }
+    }
+
+    const syncStore = {
+      snap: null,
+      sessionsById: {},
+      proxyByPath: {},
+      proxyByWsId: {},
+      streams: {},
+      frameCounts: {},
+      listeners: new Set(),
+      started: false,
+      stopped: false,
+      abort: null,
+      refreshTimer: null,
+      cursor: 0,
+      version: 0,
+      cachedView: null,
+      subscribe(listener) {
+        this.listeners.add(listener);
+        return () => this.listeners.delete(listener);
+      },
+      notify() {
+        this.version += 1;
+        this.cachedView = null;
+        try {
+          if (pluginCtx) syncNativeRunningState(pluginCtx, this.getView());
+        } catch (_) { /* ignore */ }
+        try {
+          scheduleDecorateFolders();
+        } catch (_) { /* ignore */ }
+        for (const l of [...this.listeners]) {
+          try { l(); } catch (_) { /* ignore */ }
+        }
+      },
+      indexSnap(state) {
+        const sMap = {};
+        if (state && Array.isArray(state.sessions)) {
+          for (const s of state.sessions) {
+            if (s && s.id) sMap[s.id] = s;
+          }
+        }
+        const pPath = {};
+        const pWs = {};
+        if (state && Array.isArray(state.proxyWorkspaces)) {
+          for (const pw of state.proxyWorkspaces) {
+            if (!pw) continue;
+            if (pw.localProxyPath) pPath[normPathKey(pw.localProxyPath)] = pw;
+            if (pw.localWorkspaceId) pWs[pw.localWorkspaceId] = pw;
+          }
+        }
+        this.sessionsById = sMap;
+        this.proxyByPath = pPath;
+        this.proxyByWsId = pWs;
+        const nextStreams = {};
+        const nextCounts = {};
+        const serverActive = (state && state.activeStreams && typeof state.activeStreams === 'object') ? state.activeStreams : {};
+        for (const [id, st] of Object.entries(serverActive)) {
+          if (st && st.active && sMap[id] && sMap[id].running) {
+            nextStreams[id] = this.streams[id] && this.streams[id].active ? this.streams[id] : st;
+            nextCounts[id] = this.frameCounts[id] || 0;
+          }
+        }
+        this.streams = nextStreams;
+        this.frameCounts = nextCounts;
+      },
+      getView() {
+        if (!this.cachedView) {
+          this.cachedView = {
+            version: this.version,
+            snap: this.snap,
+            sessionsById: this.sessionsById,
+            proxyByPath: this.proxyByPath,
+            proxyByWsId: this.proxyByWsId,
+            streams: this.streams,
+            frameCounts: this.frameCounts,
+          };
+        }
+        return this.cachedView;
+      },
+      async refreshState() {
+        try {
+          const state = await api('/state?lite=1');
+          if (this.stopped) return null;
+          this.snap = state;
+          this.indexSnap(state);
+          this.notify();
+          return state;
+        } catch (_) {
+          return null;
+        }
+      },
+      scheduleRefresh() {
+        if (this.refreshTimer || this.stopped) return;
+        this.refreshTimer = setTimeout(() => {
+          this.refreshTimer = null;
+          void this.refreshState();
+        }, 300);
+      },
+      handleEvent(ev) {
+        if (!ev || typeof ev.type !== 'string') return;
+        if (ev.type === 'snapshot') { this.scheduleRefresh(); return; }
+        if (ev.type === 'status' && this.snap) {
+          this.snap = Object.assign({}, this.snap, { status: ev.status });
+          if (ev.status && !ev.status.online) {
+            this.streams = {};
+            this.frameCounts = {};
+            if (typeof syncNativeRunningState === 'function' && pluginCtx) {
+              try { syncNativeRunningState(pluginCtx, this.getView()); } catch (_) { /* ignore */ }
+            }
+          }
+          this.notify();
+          return;
+        }
+        if (ev.type === 'history' && this.snap) {
+          this.snap = Object.assign({}, this.snap, { history: ev.history });
+          this.notify();
+          return;
+        }
+        if (ev.type === 'session.upsert' && ev.session && this.snap) {
+          const sessions = this.snap.sessions.slice();
+          const idx = sessions.findIndex((s) => s.id === ev.session.id);
+          const merged = idx >= 0 ? Object.assign({}, sessions[idx], ev.session) : ev.session;
+          if (idx >= 0) sessions[idx] = merged;
+          else sessions.unshift(merged);
+          sessions.sort((a, b) => Number(b.updatedAt || 0) - Number(a.updatedAt || 0));
+          this.sessionsById = Object.assign({}, this.sessionsById, { [merged.id]: merged });
+          this.snap = Object.assign({}, this.snap, { sessions });
+          if (merged.running === false && (this.streams[merged.id] || this.frameCounts[merged.id])) {
+            const nextStreams = Object.assign({}, this.streams);
+            delete nextStreams[merged.id];
+            this.streams = nextStreams;
+            const nextCounts = Object.assign({}, this.frameCounts);
+            delete nextCounts[merged.id];
+            this.frameCounts = nextCounts;
+          }
+          this.notify();
+          return;
+        }
+        if (ev.type === 'session.remove' && this.snap) {
+          const nextMap = Object.assign({}, this.sessionsById);
+          delete nextMap[ev.sessionId];
+          this.sessionsById = nextMap;
+          const nextStreams = Object.assign({}, this.streams);
+          delete nextStreams[ev.sessionId];
+          this.streams = nextStreams;
+          const sessions = this.snap.sessions.filter((s) => s.id !== ev.sessionId);
+          this.snap = Object.assign({}, this.snap, { sessions });
+          this.notify();
+          return;
+        }
+        if (ev.type === 'session.event' && ev.event) {
+          if (ev.event.type === 'assistant/message' || ev.event.type === 'assistant/attempt' || ev.event.type === 'turn/end') {
+            if (this.streams[ev.sessionId]) {
+              const nextStreams = Object.assign({}, this.streams);
+              delete nextStreams[ev.sessionId];
+              this.streams = nextStreams;
+              this.notify();
+            }
+          }
+          return;
+        }
+        if (ev.type === 'session.stream' && ev.sessionId && ev.frame) {
+          if (ev.frame.type === 'end') {
+            if (this.streams[ev.sessionId] || this.frameCounts[ev.sessionId]) {
+              const nextStreams = Object.assign({}, this.streams);
+              delete nextStreams[ev.sessionId];
+              this.streams = nextStreams;
+              const nextCounts = Object.assign({}, this.frameCounts);
+              delete nextCounts[ev.sessionId];
+              this.frameCounts = nextCounts;
+              this.notify();
+            }
+            return;
+          }
+          const nextStream = applyStreamClient(this.streams[ev.sessionId] || null, ev.frame);
+          this.streams = Object.assign({}, this.streams, { [ev.sessionId]: nextStream });
+          const prevCount = ev.frame.type === 'start' ? 0 : (this.frameCounts[ev.sessionId] || 0);
+          this.frameCounts = Object.assign({}, this.frameCounts, { [ev.sessionId]: prevCount + 1 });
+          this.notify();
+        }
+      },
+      start() {
+        if (this.started) return;
+        this.started = true;
+        this.stopped = false;
+        const abort = new AbortController();
+        this.abort = abort;
+        const loop = async () => {
+          await sleep(250);
+          if (this.stopped) return;
+          const state = await this.refreshState();
+          if (this.stopped) return;
+          this.cursor = state ? (state.uiCursor || 0) : 0;
+          await sleep(500);
+          while (!this.stopped) {
+            try {
+              const result = await api('/events?cursor=' + encodeURIComponent(this.cursor) + '&timeout=18000', { signal: abort.signal });
+              if (this.stopped) break;
+              if (result.reset) {
+                const st = await this.refreshState();
+                if (st) this.cursor = st.uiCursor || 0;
+                continue;
+              }
+              if (typeof result.cursor === 'number') this.cursor = result.cursor;
+              for (const ev of result.events || []) this.handleEvent(ev);
+            } catch (error) {
+              if (this.stopped || (error && error.name === 'AbortError')) break;
+              await sleep(1800);
+            }
+          }
+        };
+        void loop();
+      },
+      dispose() {
+        this.stopped = true;
+        this.started = false;
+        if (this.abort) { try { this.abort.abort(); } catch (_) { /* ignore */ } this.abort = null; }
+        if (this.refreshTimer) { clearTimeout(this.refreshTimer); this.refreshTimer = null; }
+      },
+    };
+
+    function useSyncStore() {
+      const [, setTick] = useState(0);
+      useEffect(() => {
+        ensureStyle();
+        syncStore.start();
+        return syncStore.subscribe(() => setTick((n) => n + 1));
+      }, []);
+      return syncStore.getView();
+    }
+
+    function resolveProxyForSession(ctx, sessionId, storeView) {
+      if (!storeView || !storeView.snap) return null;
+      const localId = storeView.snap.local && storeView.snap.local.instanceId;
+      const rs = sessionId ? storeView.sessionsById[sessionId] : null;
+      if (rs && rs.hostId && rs.hostId === localId) {
+        return rs.takenOverFrom ? { kind: 'local-taken-over', remoteSession: rs, proxy: null } : null;
+      }
+      if (rs && rs.hostId && rs.hostId !== localId) {
+        let proxy = null;
+        if (Array.isArray(storeView.snap.proxyWorkspaces)) {
+          proxy = storeView.snap.proxyWorkspaces.find((p) => p.folderKey === rs.folderKey)
+            || storeView.snap.proxyWorkspaces.find((p) => p.hostId === rs.hostId)
+            || null;
+        }
+        return { kind: 'remote-session', remoteSession: rs, proxy };
+      }
+      if (!ctx || !sessionId) return null;
+      try {
+        const wsSvc = ctx.get && ctx.get('workspaces');
+        const wsSnap = wsSvc && wsSvc.list && wsSvc.list.getSnapshot ? wsSvc.list.getSnapshot() : null;
+        if (wsSnap && Array.isArray(wsSnap.items)) {
+          for (const ws of wsSnap.items) {
+            if (ws && Array.isArray(ws.sessionIds) && ws.sessionIds.includes(sessionId)) {
+              const proxy = storeView.proxyByWsId[ws.workspaceId] || storeView.proxyByPath[normPathKey(ws.path)];
+              if (proxy) return { kind: 'proxy-workspace', remoteSession: rs || null, proxy };
+            }
+          }
+        }
+      } catch (_) { /* ignore */ }
+      try {
+        const sSvc = ctx.get && ctx.get('sessions');
+        const sSnap = sSvc && sSvc.list && sSvc.list.getSnapshot ? sSvc.list.getSnapshot() : null;
+        const item = sSnap && Array.isArray(sSnap.items)
+          ? sSnap.items.find((it) => it && (it.sessionId === sessionId || it.id === sessionId))
+          : null;
+        if (item && item.cwd) {
+          const proxy = storeView.proxyByPath[normPathKey(item.cwd)];
+          if (proxy) return { kind: 'proxy-workspace', remoteSession: rs || null, proxy };
+        }
+      } catch (_) { /* ignore */ }
+      return null;
+    }
+
+    const CSS = `
+.dsh-sync-overlay{position:fixed;inset:0;z-index:9000;display:flex;align-items:center;justify-content:center;padding:16px;box-sizing:border-box;background:color-mix(in srgb,var(--dsw-alias-label-primary) 34%,transparent);backdrop-filter:blur(3px);pointer-events:auto;color:var(--dsw-alias-label-primary);font-family:inherit;}
+.dsh-sync-panel{width:min(1240px,100%);height:min(900px,calc(100vh - 32px));display:flex;flex-direction:column;overflow:hidden;background:var(--dsw-alias-bg-base);border:1px solid var(--dsw-alias-border-l2);border-radius:18px;box-shadow:0 24px 80px color-mix(in srgb,var(--dsw-alias-label-primary) 28%,transparent);outline:none;}
+.dsh-sync-panel *{box-sizing:border-box;}
+.dsh-sync-panel button,.dsh-sync-trigger{font-family:inherit;}
+.dsh-sync-panel button:focus-visible,.dsh-sync-panel input:focus-visible,.dsh-sync-panel textarea:focus-visible,.dsh-sync-panel select:focus-visible,.dsh-sync-trigger:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:1px;}
+.dsh-sync-header{padding:14px 18px 0;background:var(--dsw-alias-bg-layer-1);border-bottom:1px solid var(--dsw-alias-border-l1);flex-shrink:0;}
+.dsh-sync-head-row{display:flex;align-items:center;gap:12px;min-height:44px;}
+.dsh-sync-brand{display:flex;align-items:center;gap:10px;min-width:0;flex:1;}
+.dsh-sync-brand-icon{width:34px;height:34px;border-radius:10px;background:color-mix(in srgb,var(--dsw-alias-brand-primary) 14%,var(--dsw-alias-bg-base));display:flex;align-items:center;justify-content:center;flex-shrink:0;}
+.dsh-sync-title{font-size:17px;font-weight:650;line-height:1.25;letter-spacing:.01em;}
+.dsh-sync-subtitle{font-size:12px;color:var(--dsw-alias-label-secondary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:1px;}
+.dsh-sync-head-actions{display:flex;align-items:center;gap:8px;flex-shrink:0;}
+.dsh-sync-status{display:inline-flex;align-items:center;gap:6px;padding:4px 9px;border-radius:999px;border:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-base);font-size:12px;color:var(--dsw-alias-label-secondary);white-space:nowrap;}
+.dsh-sync-dot{width:7px;height:7px;border-radius:50%;background:var(--dsw-alias-state-idle-primary);flex-shrink:0;}
+.dsh-sync-dot.ok{background:var(--dsw-alias-state-success-primary);}
+.dsh-sync-dot.warn{background:var(--dsw-alias-state-warn-primary);}
+.dsh-sync-dot.err{background:var(--dsw-alias-state-error-primary);}
+.dsh-sync-dot.pulse{box-shadow:0 0 0 3px color-mix(in srgb,var(--dsw-alias-state-success-primary) 22%,transparent);}
+.dsh-sync-btn{display:inline-flex;align-items:center;justify-content:center;gap:5px;min-height:30px;padding:5px 10px;border-radius:8px;border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);font-size:12px;line-height:1.2;cursor:pointer;white-space:nowrap;transition:background .12s ease,border-color .12s ease,opacity .12s ease;}
+.dsh-sync-btn:hover:not(:disabled){background:var(--dsw-alias-bg-layer-2);}
+.dsh-sync-btn:disabled{opacity:.48;cursor:not-allowed;}
+.dsh-sync-btn.primary{background:var(--dsw-alias-brand-primary);border-color:var(--dsw-alias-brand-primary);color:var(--dsw-alias-bg-base);font-weight:600;}
+.dsh-sync-btn.primary:hover:not(:disabled){filter:brightness(1.05);background:var(--dsw-alias-brand-primary);}
+.dsh-sync-btn.ghost{background:transparent;border-color:transparent;color:var(--dsw-alias-label-secondary);}
+.dsh-sync-btn.ghost:hover:not(:disabled){background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-primary);}
+.dsh-sync-btn.danger{color:var(--dsw-alias-state-error-primary);border-color:color-mix(in srgb,var(--dsw-alias-state-error-primary) 35%,var(--dsw-alias-border-l1));background:transparent;}
+.dsh-sync-btn.small{min-height:26px;padding:3px 8px;font-size:11px;}
+.dsh-sync-icon-btn{width:30px;height:30px;padding:0;border-radius:8px;border:1px solid transparent;background:transparent;color:var(--dsw-alias-label-secondary);display:inline-flex;align-items:center;justify-content:center;cursor:pointer;}
+.dsh-sync-icon-btn:hover{background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-primary);}
+.dsh-sync-tabs{display:flex;align-items:center;gap:4px;margin-top:10px;justify-content:space-between;}
+.dsh-sync-tab-group{display:flex;align-items:center;gap:2px;}
+.dsh-sync-tab{appearance:none;border:0;background:transparent;color:var(--dsw-alias-label-secondary);font-size:13px;padding:8px 11px;border-radius:8px 8px 0 0;cursor:pointer;border-bottom:2px solid transparent;margin-bottom:-1px;}
+.dsh-sync-tab:hover{color:var(--dsw-alias-label-primary);}
+.dsh-sync-tab.active{color:var(--dsw-alias-label-primary);font-weight:600;border-bottom-color:var(--dsw-alias-brand-primary);}
+.dsh-sync-mini-stats{display:flex;align-items:center;gap:10px;font-size:11px;color:var(--dsw-alias-label-secondary);padding-bottom:6px;flex-wrap:wrap;}
+.dsh-sync-progress{height:3px;background:var(--dsw-alias-border-l1);margin:0 -18px;overflow:hidden;}
+.dsh-sync-progress > span{display:block;height:100%;background:var(--dsw-alias-brand-primary);transition:width .3s ease;}
+.dsh-sync-progress-line{padding:5px 0 0;font-size:11px;color:var(--dsw-alias-label-secondary);}
+.dsh-sync-banner{margin:10px 16px 0;padding:9px 12px;border-radius:10px;font-size:12px;line-height:1.45;border:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-secondary);display:flex;gap:8px;align-items:flex-start;flex-shrink:0;}
+.dsh-sync-banner.error{border-color:color-mix(in srgb,var(--dsw-alias-state-error-primary) 40%,var(--dsw-alias-border-l1));background:color-mix(in srgb,var(--dsw-alias-state-error-primary) 8%,var(--dsw-alias-bg-base));color:var(--dsw-alias-label-primary);}
+.dsh-sync-banner.warn{border-color:color-mix(in srgb,var(--dsw-alias-state-warn-primary) 45%,var(--dsw-alias-border-l1));background:color-mix(in srgb,var(--dsw-alias-state-warn-primary) 10%,var(--dsw-alias-bg-base));color:var(--dsw-alias-label-primary);}
+.dsh-sync-body{flex:1;min-height:0;display:flex;flex-direction:column;}
+.dsh-sync-main{flex:1;min-height:0;display:flex;}
+.dsh-sync-label{display:flex;flex-direction:column;gap:4px;font-size:11px;color:var(--dsw-alias-label-secondary);}
+.dsh-sync-input,.dsh-sync-select,.dsh-sync-textarea{width:100%;border:1px solid var(--dsw-alias-border-l2);border-radius:8px;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);font-size:12px;font-family:inherit;padding:6px 8px;line-height:1.4;}
+.dsh-sync-textarea{resize:vertical;min-height:70px;max-height:180px;}
+.dsh-sync-select{height:30px;padding:3px 6px;}
+.dsh-sync-badge{display:inline-flex;align-items:center;gap:4px;padding:1px 6px;border-radius:999px;font-size:10px;line-height:1.6;background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-secondary);border:1px solid var(--dsw-alias-border-l1);white-space:nowrap;}
+.dsh-sync-badge.host{background:color-mix(in srgb,var(--dsw-alias-brand-primary) 10%,var(--dsw-alias-bg-base));border-color:color-mix(in srgb,var(--dsw-alias-brand-primary) 28%,var(--dsw-alias-border-l1));color:var(--dsw-alias-label-primary);}
+.dsh-sync-badge.shared{background:color-mix(in srgb,var(--dsw-alias-state-success-primary) 12%,var(--dsw-alias-bg-base));border-color:color-mix(in srgb,var(--dsw-alias-state-success-primary) 30%,var(--dsw-alias-border-l1));}
+.dsh-sync-badge.warn{background:color-mix(in srgb,var(--dsw-alias-state-warn-primary) 12%,var(--dsw-alias-bg-base));border-color:color-mix(in srgb,var(--dsw-alias-state-warn-primary) 32%,var(--dsw-alias-border-l1));}
+.dsh-sync-empty{padding:26px 18px;text-align:center;color:var(--dsw-alias-label-secondary);font-size:12px;line-height:1.7;white-space:pre-line;}
+.dsh-sync-reasoning{border:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-base);border-radius:8px;padding:6px 8px;margin-bottom:6px;font-size:11px;color:var(--dsw-alias-label-secondary);white-space:pre-wrap;max-height:240px;overflow:auto;}
+.dsh-sync-reasoning summary{cursor:pointer;font-weight:550;color:var(--dsw-alias-label-secondary);}
+.dsh-sync-toolcall{display:inline-flex;align-items:center;gap:5px;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:11px;background:var(--dsw-alias-bg-layer-2);border:1px solid var(--dsw-alias-border-l1);border-radius:6px;padding:3px 7px;margin:3px 4px 3px 0;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--dsw-alias-label-secondary);vertical-align:middle;}
+.dsh-sync-stream-caret{display:inline-block;width:6px;height:14px;background:var(--dsw-alias-brand-primary);vertical-align:-2px;margin-left:2px;border-radius:1px;animation:dsh-sync-blink 1s steps(2,start) infinite;}
+@keyframes dsh-sync-blink{to{visibility:hidden;}}
+.dsh-sync-resources{flex:1;min-height:0;display:flex;flex-direction:column;padding:14px 18px 18px;gap:10px;}
+.dsh-sync-subtabs{display:flex;align-items:center;gap:4px;flex-wrap:wrap;}
+.dsh-sync-subtab{border:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-secondary);font-size:12px;padding:5px 10px;border-radius:999px;cursor:pointer;}
+.dsh-sync-subtab.active{background:color-mix(in srgb,var(--dsw-alias-brand-primary) 12%,var(--dsw-alias-bg-base));border-color:color-mix(in srgb,var(--dsw-alias-brand-primary) 34%,var(--dsw-alias-border-l1));color:var(--dsw-alias-label-primary);font-weight:600;}
+.dsh-sync-resource-split{flex:1;min-height:0;display:flex;gap:12px;}
+.dsh-sync-resource-list{width:340px;flex-shrink:0;min-height:0;overflow:auto;display:flex;flex-direction:column;gap:5px;padding-right:2px;scrollbar-width:thin;}
+.dsh-sync-resource-preview{flex:1;min-width:0;min-height:0;overflow:auto;border:1px solid var(--dsw-alias-border-l1);border-radius:12px;background:var(--dsw-alias-bg-layer-1);padding:12px 14px;scrollbar-width:thin;}
+.dsh-sync-resource-preview h3{margin:0 0 4px;font-size:13px;font-weight:650;word-break:break-all;}
+.dsh-sync-resource-preview .meta{font-size:11px;color:var(--dsw-alias-label-secondary);margin-bottom:10px;display:flex;gap:6px;flex-wrap:wrap;}
+.dsh-sync-resource-preview pre{margin:0;white-space:pre-wrap;word-break:break-word;overflow-wrap:anywhere;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:11.5px;line-height:1.65;color:var(--dsw-alias-label-primary);}
+.dsh-sync-item{width:100%;text-align:left;border:1px solid var(--dsw-alias-border-l1);border-radius:10px;background:var(--dsw-alias-bg-layer-1);padding:8px 10px;cursor:pointer;color:var(--dsw-alias-label-primary);display:flex;flex-direction:column;gap:4px;}
+.dsh-sync-item:hover{background:var(--dsw-alias-bg-layer-2);}
+.dsh-sync-item.active{border-color:color-mix(in srgb,var(--dsw-alias-brand-primary) 42%,var(--dsw-alias-border-l1));background:color-mix(in srgb,var(--dsw-alias-brand-primary) 8%,var(--dsw-alias-bg-base));}
+.dsh-sync-item-title{font-size:12.5px;font-weight:600;line-height:1.35;word-break:break-all;display:flex;align-items:center;gap:6px;flex-wrap:wrap;}
+.dsh-sync-item-desc{font-size:11px;line-height:1.45;color:var(--dsw-alias-label-secondary);overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;}
+.dsh-sync-item-meta{font-size:10px;color:var(--dsw-alias-label-secondary);display:flex;align-items:center;gap:6px;flex-wrap:wrap;}
+.dsh-sync-resource-toolbar{display:flex;align-items:center;gap:8px;justify-content:space-between;flex-wrap:wrap;}
+.dsh-sync-resource-toolbar .hint{font-size:11px;color:var(--dsw-alias-label-secondary);line-height:1.5;}
+.dsh-sync-form-card{border:1px solid var(--dsw-alias-border-l1);border-radius:12px;background:var(--dsw-alias-bg-layer-1);padding:10px 12px;display:flex;flex-direction:column;gap:7px;flex-shrink:0;}
+.dsh-sync-form-row{display:flex;gap:8px;align-items:flex-end;flex-wrap:wrap;}
+.dsh-sync-form-row > .dsh-sync-label{flex:1;min-width:120px;}
+.dsh-sync-form-actions{display:flex;align-items:center;gap:8px;justify-content:flex-end;}
+.dsh-sync-schedule{border:1px solid var(--dsw-alias-border-l1);border-radius:12px;background:var(--dsw-alias-bg-layer-1);padding:10px 12px;display:flex;flex-direction:column;gap:6px;}
+.dsh-sync-schedule-top{display:flex;align-items:center;gap:7px;flex-wrap:wrap;}
+.dsh-sync-schedule-title{font-size:13px;font-weight:600;flex:1;min-width:140px;word-break:break-word;}
+.dsh-sync-schedule-prompt{font-size:12px;color:var(--dsw-alias-label-secondary);line-height:1.5;white-space:pre-wrap;word-break:break-word;max-height:70px;overflow:auto;}
+.dsh-sync-schedule-actions{display:flex;gap:6px;flex-wrap:wrap;align-items:center;}
+.dsh-sync-notice{position:absolute;right:18px;bottom:18px;z-index:10;max-width:min(420px,62%);padding:8px 13px;border-radius:10px;border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-overlay);color:var(--dsw-alias-label-primary);font-size:12px;line-height:1.45;box-shadow:0 8px 28px color-mix(in srgb,var(--dsw-alias-label-primary) 18%,transparent);display:flex;gap:8px;align-items:flex-start;}
+.dsh-sync-notice.error{border-color:color-mix(in srgb,var(--dsw-alias-state-error-primary) 50%,var(--dsw-alias-border-l2));}
+.dsh-sync-notice.success{border-color:color-mix(in srgb,var(--dsw-alias-state-success-primary) 50%,var(--dsw-alias-border-l2));}
+.dsh-sync-trigger{display:inline-flex;align-items:center;justify-content:center;gap:6px;height:32px;padding:0 8px;border-radius:8px;border:1px solid transparent;background:transparent;color:var(--dsw-alias-label-secondary);font-size:12px;cursor:pointer;white-space:nowrap;}
+.dsh-sync-trigger:hover{background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-primary);}
+.dsh-sync-trigger.rail{width:32px;padding:0;}
+.dsh-sync-trigger-label{overflow:hidden;text-overflow:ellipsis;max-width:72px;}
+.dsh-sync-close{font-size:17px;line-height:1;}
+.dsh-sync-spinner{width:14px;height:14px;border:2px solid var(--dsw-alias-border-l2);border-top-color:var(--dsw-alias-brand-primary);border-radius:50%;animation:dsh-sync-spin .8s linear infinite;flex-shrink:0;}
+@keyframes dsh-sync-spin{to{transform:rotate(360deg);}}
+.dsh-sync-loading{display:flex;align-items:center;justify-content:center;gap:8px;padding:30px;color:var(--dsw-alias-label-secondary);font-size:12px;}
+.dsh-sync-native-dock{flex:none;flex-shrink:0;position:relative;z-index:2;width:calc(100% - var(--dsh-composer-side-clearance,16px) * 2);max-width:var(--dsh-composer-card-max-width,860px);margin:0 auto 2px;border:1px solid var(--dsw-alias-border-l2);border-radius:12px;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);overflow:hidden;font-family:inherit;font-size:12px;box-sizing:border-box;}
+.dsh-sync-native-dock *{box-sizing:border-box;}
+.dsh-sync-dock-bar{display:flex;align-items:center;gap:8px;padding:7px 10px;min-height:36px;flex-wrap:wrap;}
+.dsh-sync-dock-preview{flex:1;min-width:120px;color:var(--dsw-alias-label-secondary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:11.5px;}
+.dsh-sync-seg{display:inline-flex;border:1px solid var(--dsw-alias-border-l2);border-radius:7px;overflow:hidden;background:var(--dsw-alias-bg-base);flex-shrink:0;}
+.dsh-sync-seg button{border:0;background:transparent;color:var(--dsw-alias-label-secondary);font-size:11px;padding:2px 8px;cursor:pointer;font-family:inherit;}
+.dsh-sync-seg button.active{background:var(--dsw-alias-brand-primary);color:var(--dsw-alias-bg-base);font-weight:600;}
+.dsh-sync-dock-frames{border-top:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-base);padding:9px 12px;max-height:240px;overflow:auto;display:flex;flex-direction:column;gap:6px;scrollbar-width:thin;}
+.dsh-sync-dock-text{white-space:pre-wrap;word-break:break-word;line-height:1.55;font-size:12.5px;color:var(--dsw-alias-label-primary);}
+.dsh-sync-hdr-badge{display:inline-flex;align-items:center;gap:5px;padding:3px 9px;border-radius:999px;border:1px solid color-mix(in srgb,var(--dsw-alias-brand-primary) 30%,var(--dsw-alias-border-l1));background:color-mix(in srgb,var(--dsw-alias-brand-primary) 10%,var(--dsw-alias-bg-base));color:var(--dsw-alias-label-primary);font-size:11.5px;cursor:pointer;white-space:nowrap;font-family:inherit;}
+.dsh-sync-hdr-badge:hover{background:color-mix(in srgb,var(--dsw-alias-brand-primary) 16%,var(--dsw-alias-bg-base));}
+[data-dsh-sync-badge]{flex-direction:row !important;align-items:center !important;gap:5px !important;}
+[class*="workspaceLabel"][data-dsh-sync-badge],[role="menuitem"] [data-dsh-sync-badge],[role="menuitemradio"] [data-dsh-sync-badge],[role="option"] [data-dsh-sync-badge]{display:inline-flex !important;align-items:center !important;gap:5px !important;}
+[data-dsh-sync-badge] > span{flex:0 1 auto;}
+[data-dsh-sync-badge]::after{content:attr(data-dsh-sync-badge);display:inline-flex;align-items:center;flex:none;height:18px;padding:0 7px;border-radius:999px;font-size:10.5px;font-weight:500;line-height:18px;letter-spacing:.01em;box-sizing:border-box;white-space:nowrap;--_c:var(--dsw-alias-brand-primary,#2563eb);color:var(--_c);background-color:color-mix(in srgb,var(--_c) 10%,transparent);border:1px solid color-mix(in srgb,var(--_c) 26%,transparent);}
+[data-dsh-sync-badge][data-dsh-sync-color="blue"]::after{--_c:#2563eb;}
+[data-dsh-sync-badge][data-dsh-sync-color="teal"]::after{--_c:#0f766e;}
+[data-dsh-sync-badge][data-dsh-sync-color="purple"]::after{--_c:#7c3aed;}
+[data-dsh-sync-badge][data-dsh-sync-color="amber"]::after{--_c:#b45309;}
+[data-dsh-sync-badge][data-dsh-sync-color="rose"]::after{--_c:#be123c;}
+[data-dsh-sync-badge][data-dsh-sync-icon]::after{padding:0 7px 0 20px;background-repeat:no-repeat;background-position:5px center;background-size:12px 12px;}
+[data-dsh-sync-badge][data-dsh-sync-icon="cloud"]::after{background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%232563eb' stroke-width='2.1' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z'/%3E%3C/svg%3E");}
+[data-dsh-sync-badge][data-dsh-sync-icon="cloud"][data-dsh-sync-color="teal"]::after{background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%230f766e' stroke-width='2.1' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z'/%3E%3C/svg%3E");}
+[data-dsh-sync-badge][data-dsh-sync-icon="cloud"][data-dsh-sync-color="purple"]::after{background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%237c3aed' stroke-width='2.1' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z'/%3E%3C/svg%3E");}
+[data-dsh-sync-badge][data-dsh-sync-icon="cloud"][data-dsh-sync-color="amber"]::after{background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23b45309' stroke-width='2.1' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z'/%3E%3C/svg%3E");}
+[data-dsh-sync-badge][data-dsh-sync-icon="cloud"][data-dsh-sync-color="rose"]::after{background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23be123c' stroke-width='2.1' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z'/%3E%3C/svg%3E");}
+[data-dsh-sync-badge][data-dsh-sync-icon="desktop"]::after{background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%230f766e' stroke-width='2.1' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect width='20' height='14' x='2' y='3' rx='2'/%3E%3Cpath d='M8 21h8'/%3E%3Cpath d='M12 17v4'/%3E%3C/svg%3E");}
+[data-dsh-sync-badge][data-dsh-sync-icon="desktop"][data-dsh-sync-color="blue"]::after{background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%232563eb' stroke-width='2.1' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect width='20' height='14' x='2' y='3' rx='2'/%3E%3Cpath d='M8 21h8'/%3E%3Cpath d='M12 17v4'/%3E%3C/svg%3E");}
+[data-dsh-sync-badge][data-dsh-sync-icon="desktop"][data-dsh-sync-color="purple"]::after{background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%237c3aed' stroke-width='2.1' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect width='20' height='14' x='2' y='3' rx='2'/%3E%3Cpath d='M8 21h8'/%3E%3Cpath d='M12 17v4'/%3E%3C/svg%3E");}
+[data-dsh-sync-badge][data-dsh-sync-icon="desktop"][data-dsh-sync-color="amber"]::after{background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23b45309' stroke-width='2.1' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect width='20' height='14' x='2' y='3' rx='2'/%3E%3Cpath d='M8 21h8'/%3E%3Cpath d='M12 17v4'/%3E%3C/svg%3E");}
+[data-dsh-sync-badge][data-dsh-sync-icon="desktop"][data-dsh-sync-color="rose"]::after{background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23be123c' stroke-width='2.1' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect width='20' height='14' x='2' y='3' rx='2'/%3E%3Cpath d='M8 21h8'/%3E%3Cpath d='M12 17v4'/%3E%3C/svg%3E");}
+[data-dsh-sync-badge][data-dsh-sync-local="1"]::after{font-weight:600;background-color:color-mix(in srgb,var(--_c) 16%,transparent);border-color:color-mix(in srgb,var(--_c) 46%,transparent);}
+.dsh-sync-input-wrap{display:flex;align-items:center;gap:4px;width:100%;}
+.dsh-sync-input-wrap > .dsh-sync-input{flex:1;min-width:0;}
+.dsh-sync-eye-btn{display:inline-flex;align-items:center;justify-content:center;width:30px;height:30px;flex-shrink:0;border:1px solid var(--dsw-alias-border-l2);border-radius:8px;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-secondary);cursor:pointer;padding:0;}
+.dsh-sync-eye-btn:hover{background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-primary);}
+.dsh-sync-eye-btn:disabled{opacity:.5;cursor:not-allowed;}
+:has(> [data-dsh-sync-locked="1"]) > [class*="rowActions"] button[aria-haspopup="menu"]{display:none !important;}
+.dsh-sync-settings-page{display:flex;flex-direction:column;gap:12px;width:100%;max-width:860px;font-size:12px;color:var(--dsw-alias-label-primary);box-sizing:border-box;}
+.dsh-sync-settings-page *{box-sizing:border-box;}
+.dsh-sync-settings-scroll{flex:1;min-height:0;overflow:auto;padding-right:2px;scrollbar-width:thin;}
+.dsh-sync-settings-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px;}
+.dsh-sync-check{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--dsw-alias-label-primary);cursor:pointer;user-select:none;}
+.dsh-sync-check input{width:14px;height:14px;margin:0;}
+.dsh-sync-node-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:8px;}
+.dsh-sync-node-card{border:1px solid var(--dsw-alias-border-l1);border-radius:10px;background:var(--dsw-alias-bg-base);padding:9px 11px;display:flex;flex-direction:column;gap:5px;}
+.dsh-sync-node-top{display:flex;align-items:center;gap:6px;flex-wrap:wrap;}
+.dsh-sync-node-name{font-size:12.5px;font-weight:600;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.dsh-sync-node-meta{font-size:11px;color:var(--dsw-alias-label-secondary);display:flex;flex-wrap:wrap;gap:6px;align-items:center;}
+.dsh-sync-badge.err{background:color-mix(in srgb,var(--dsw-alias-state-error-primary) 12%,var(--dsw-alias-bg-base));border-color:color-mix(in srgb,var(--dsw-alias-state-error-primary) 34%,var(--dsw-alias-border-l1));color:var(--dsw-alias-state-error-primary);}
+.dsh-sync-token-box{border:1px solid color-mix(in srgb,var(--dsw-alias-state-warn-primary) 45%,var(--dsw-alias-border-l1));background:color-mix(in srgb,var(--dsw-alias-state-warn-primary) 10%,var(--dsw-alias-bg-base));border-radius:10px;padding:9px 11px;display:flex;flex-direction:column;gap:6px;font-size:11.5px;}
+.dsh-sync-token-code{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:11px;background:var(--dsw-alias-bg-base);border:1px solid var(--dsw-alias-border-l2);border-radius:6px;padding:5px 8px;word-break:break-all;user-select:all;}
+.dsh-sync-folder-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:6px 0;border-bottom:1px solid var(--dsw-alias-border-l1);}
+.dsh-sync-folder-row:last-child{border-bottom:0;}
+.dsh-sync-swatch{display:inline-block;width:9px;height:9px;border-radius:50%;flex-shrink:0;}
+.dsh-sync-color-pill{display:inline-flex;align-items:center;gap:4px;height:18px;padding:0 7px;border-radius:999px;font-size:10.5px;font-weight:500;border:1px solid color-mix(in srgb,var(--_c,#2563eb) 30%,transparent);background:color-mix(in srgb,var(--_c,#2563eb) 10%,transparent);color:var(--_c,#2563eb);white-space:nowrap;}
+@media (max-width:900px){
+  .dsh-sync-overlay{padding:0;}
+  .dsh-sync-panel{width:100%;height:100vh;max-height:100vh;border-radius:0;border:0;}
+  .dsh-sync-main{flex-direction:column;}
+  .dsh-sync-resource-split{flex-direction:column;}
+  .dsh-sync-resource-list{width:100%;max-height:38vh;}
+  .dsh-sync-header{padding:10px 12px 0;}
+  .dsh-sync-resources{padding:10px 12px 14px;}
+  .dsh-sync-mini-stats{display:none;}
+  .dsh-sync-subtitle{max-width:52vw;}
+  .dsh-sync-tab-group{overflow-x:auto;flex-wrap:nowrap;scrollbar-width:none;-webkit-overflow-scrolling:touch;max-width:100%;}
+  .dsh-sync-tab-group::-webkit-scrollbar{display:none;}
+  .dsh-sync-tab{flex-shrink:0;white-space:nowrap;}
+}
+@media (max-width:640px){
+  .dsh-sync-hdr-badge{font-size:10.5px;padding:2px 7px;max-width:128px;overflow:hidden;text-overflow:ellipsis;}
+  .dsh-sync-dock-bar{gap:5px;padding:6px 8px;}
+  .dsh-sync-dock-preview{min-width:90px;font-size:11px;}
+  .dsh-sync-badge{font-size:9.5px;padding:1px 5px;}
+}
+`;
+
+    const STYLE_TAG_ID = 'dsh-sync-center-style';
+    function ensureStyle() {
+      if (typeof document === 'undefined' || !document.head) return;
+      let tag = document.getElementById(STYLE_TAG_ID);
+      if (!tag) {
+        tag = document.createElement('style');
+        tag.id = STYLE_TAG_ID;
+        document.head.appendChild(tag);
+      }
+      if (tag.textContent !== CSS) tag.textContent = CSS;
+    }
+    function removeStyle() {
+      if (typeof document === 'undefined') return;
+      const tag = document.getElementById(STYLE_TAG_ID);
+      if (tag && tag.parentNode) tag.parentNode.removeChild(tag);
+    }
+
+    const ICON_SVG = (size) => h('svg', { xmlns: 'http://www.w3.org/2000/svg', width: size || 18, height: size || 18, viewBox: '0 0 36 36', 'aria-hidden': true, style: { display: 'block', flexShrink: 0 } },
+      h('rect', { x: 5, y: 7.5, width: 11, height: 8, rx: 2.5, fill: 'var(--dsw-alias-brand-primary, #2f7fd8)' }),
+      h('rect', { x: 20, y: 20.5, width: 11, height: 8, rx: 2.5, fill: 'var(--dsw-alias-state-success-primary, #1f9e9a)' }),
+      h('path', { d: 'M8 22.5c0 3.1 2.5 5.5 5.5 5.5H21', fill: 'none', stroke: 'var(--dsw-alias-brand-primary, #2f7fd8)', strokeWidth: 2, strokeLinecap: 'round' }),
+      h('path', { d: 'M17.5 25.5 21 28l-3.5 2.5', fill: 'none', stroke: 'var(--dsw-alias-brand-primary, #2f7fd8)', strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round' }),
+      h('path', { d: 'M28 13.5c0-3.1-2.5-5.5-5.5-5.5H15', fill: 'none', stroke: 'var(--dsw-alias-state-success-primary, #1f9e9a)', strokeWidth: 2, strokeLinecap: 'round' }),
+      h('path', { d: 'M18.5 10.5 15 8l3.5-2.5', fill: 'none', stroke: 'var(--dsw-alias-state-success-primary, #1f9e9a)', strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round' })
+    );
+
+    async function api(path, options) {
+      const opts = options || {};
+      const headers = Object.assign({}, opts.headers || {});
+      if (opts.body) headers['content-type'] = 'application/json';
+      const res = await fetch(API_BASE + path, Object.assign({ credentials: 'same-origin', cache: 'no-store' }, opts, { headers }));
+      const text = await res.text();
+      let data;
+      try { data = text ? JSON.parse(text) : {}; } catch (_) { data = { ok: false, error: text ? text.slice(0, 300) : '空响应' }; }
+      if (!res.ok || data.ok === false) throw new Error(data.error || ('HTTP ' + res.status));
+      return data;
+    }
+
+    function sleep(ms) { return new Promise((resolve) => setTimeout(resolve, ms)); }
+    function formatTime(ms) {
+      if (!ms) return '';
+      const date = new Date(ms);
+      const diff = Date.now() - date.getTime();
+      if (diff >= 0 && diff < 60000) return '刚刚';
+      if (diff >= 0 && diff < 3600000) return Math.floor(diff / 60000) + ' 分钟前';
+      if (diff >= 0 && diff < 86400000) return Math.floor(diff / 3600000) + ' 小时前';
+      const nowDate = new Date();
+      const sameYear = date.getFullYear() === nowDate.getFullYear();
+      return (sameYear ? '' : (date.getFullYear() + '-')) + String(date.getMonth() + 1).padStart(2, '0') + '-' + String(date.getDate()).padStart(2, '0') + ' ' + String(date.getHours()).padStart(2, '0') + ':' + String(date.getMinutes()).padStart(2, '0');
+    }
+    function formatClock(ms) {
+      if (!ms) return '';
+      const d = new Date(ms);
+      return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+    }
+    function formatBytes(n) {
+      const value = Number(n || 0);
+      if (value < 1024) return value + ' B';
+      if (value < 1024 * 1024) return (value / 1024).toFixed(1) + ' KB';
+      return (value / 1024 / 1024).toFixed(2) + ' MB';
+    }
+    function statusLabel(status) {
+      switch (status) {
+        case 'connected': return '已连接';
+        case 'connecting': return '握手中';
+        case 'reconnecting': return '重连中';
+        case 'token-missing': return '缺少 Token';
+        case 'starting': return '启动中';
+        default: return status || '未连接';
+      }
+    }
+    function statusTone(status, online) {
+      if (online || status === 'connected') return 'ok';
+      if (status === 'connecting' || status === 'reconnecting' || status === 'starting') return 'warn';
+      return 'err';
+    }
+    function platformText(platforms) {
+      if (!Array.isArray(platforms) || platforms.length === 0 || platforms.includes('*')) return '通用';
+      return platforms.map((p) => p === 'win32' ? 'Windows' : p === 'linux' ? 'Linux' : p === 'darwin' ? 'macOS' : p).join(' / ');
+    }
+    function applyStreamClient(prev, frame) {
+      if (!frame || typeof frame !== 'object') return prev;
+      let state = prev;
+      if (frame.type === 'start' || !state || (frame.attemptId && state.attemptId && String(frame.attemptId) !== state.attemptId)) {
+        state = { attemptId: String(frame.attemptId || ''), revision: Number(frame.revision || 0), turn: Number(frame.turn || 0), step: Number(frame.step || 0), blocks: {}, active: true, startedAt: Date.now(), finished: false, abandoned: false };
+      } else {
+        state = Object.assign({}, state, { blocks: Object.assign({}, state.blocks || {}) });
+      }
+      if (frame.revision !== undefined) state.revision = Number(frame.revision);
+      if (frame.type === 'chunk' && frame.chunk && typeof frame.chunk === 'object') {
+        const chunk = frame.chunk;
+        const idx = String(Number(chunk.index || 0));
+        let block = state.blocks[idx];
+        if (chunk.type === 'block-start') {
+          if (!block) state.blocks[idx] = chunk.blockType === 'tool-call' ? { type: 'tool-call', index: Number(idx), id: '', name: '', arguments: '' } : { type: chunk.blockType || 'text', index: Number(idx), text: '' };
+        } else if (chunk.type === 'text-delta') {
+          if (!block) block = state.blocks[idx] = { type: 'text', index: Number(idx), text: '' };
+          block = Object.assign({}, block, { type: 'text', text: (block.text || '') + (chunk.text || '') });
+          state.blocks[idx] = block;
+        } else if (chunk.type === 'reasoning-delta') {
+          if (!block) block = state.blocks[idx] = { type: 'reasoning', index: Number(idx), text: '' };
+          block = Object.assign({}, block, { type: 'reasoning', text: (block.text || '') + (chunk.text || '') });
+          state.blocks[idx] = block;
+        } else if (chunk.type === 'tool-call-delta') {
+          if (!block) block = state.blocks[idx] = { type: 'tool-call', index: Number(idx), id: '', name: '', arguments: '' };
+          block = Object.assign({}, block, { type: 'tool-call', id: chunk.id !== undefined ? String(chunk.id) : (block.id || ''), name: chunk.name !== undefined ? String(chunk.name) : (block.name || ''), arguments: (block.arguments || '') + (chunk.argumentsDelta || '') });
+          state.blocks[idx] = block;
+        } else if (chunk.type === 'block-end' && chunk.block && typeof chunk.block === 'object') {
+          state.blocks[idx] = Object.assign({}, chunk.block, { index: Number(idx) });
+        } else if (chunk.type === 'finish') {
+          state.finished = true;
+        }
+      } else if (frame.type === 'end') {
+        state.active = false;
+        state.finished = true;
+        if (frame.outcome && frame.outcome.kind === 'abandoned') state.abandoned = true;
+      }
+      return state;
+    }
+    function streamBlocks(stream) {
+      if (!stream || !stream.blocks) return [];
+      return Object.values(stream.blocks).sort((a, b) => Number(a.index || 0) - Number(b.index || 0));
+    }
+    function BlockView(props) {
+      const block = props.block;
+      if (!block) return null;
+      if (block.type === 'reasoning') return h('details', { className: 'dsh-sync-reasoning' }, h('summary', null, '思考过程'), h('div', null, block.text || ''));
+      if (block.type === 'tool-call') {
+        const args = String(block.arguments || '');
+        return h('span', { className: 'dsh-sync-toolcall', title: args.slice(0, 500) }, '工具 · ' + (block.name || '调用中') + (args ? ' ' + args.replace(/\s+/g, ' ').slice(0, 70) : ''));
+      }
+      if (block.type === 'text') return h('div', null, block.text || '');
+      return null;
+    }
+
+    function isNodeOnline(snap, nodeId) {
+      if (!snap || !snap.status) return false;
+      const localId = snap.local && snap.local.instanceId;
+      if (nodeId && localId && nodeId === localId) return true;
+      const nodes = Array.isArray(snap.status.nodes) ? snap.status.nodes : (Array.isArray(snap.nodes) ? snap.nodes : null);
+      if (nodes && nodeId) {
+        const hit = nodes.find((n) => n && n.instanceId === nodeId);
+        if (hit && typeof hit.online === 'boolean') return hit.online;
+      }
+      return Boolean(snap.status.online);
+    }
+
+    const BADGE_COLORS = [
+      { id: 'blue', label: '蓝', hex: '#2563eb' },
+      { id: 'teal', label: '青', hex: '#0f766e' },
+      { id: 'purple', label: '紫', hex: '#7c3aed' },
+      { id: 'amber', label: '琥珀', hex: '#b45309' },
+      { id: 'rose', label: '玫红', hex: '#be123c' },
+    ];
+    function badgeHex(color) {
+      const hit = BADGE_COLORS.find((c) => c.id === color);
+      return hit ? hit.hex : '#2563eb';
+    }
+    function NODE_ICON_SVG(kind, size) {
+      const sz = size || 12;
+      if (kind === 'cloud') {
+        return h('svg', { width: sz, height: sz, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 2.1, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true, style: { flexShrink: 0 } },
+          h('path', { d: 'M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z' })
+        );
+      }
+      return h('svg', { width: sz, height: sz, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 2.1, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true, style: { flexShrink: 0 } },
+        h('rect', { width: 20, height: 14, x: 2, y: 3, rx: 2 }),
+        h('path', { d: 'M8 21h8' }),
+        h('path', { d: 'M12 17v4' })
+      );
+    }
+    function EYE_ICON_SVG(open) {
+      if (open) {
+        return h('svg', { width: 14, height: 14, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
+          h('path', { d: 'M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94' }),
+          h('path', { d: 'M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19' }),
+          h('path', { d: 'M14.12 14.12a3 3 0 1 1-4.24-4.24' }),
+          h('line', { x1: 1, y1: 1, x2: 23, y2: 23 })
+        );
+      }
+      return h('svg', { width: 14, height: 14, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
+        h('path', { d: 'M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z' }),
+        h('circle', { cx: 12, cy: 12, r: 3 })
+      );
+    }
+    async function copyText(text) {
+      if (!text) return false;
+      try {
+        if (navigator && navigator.clipboard && navigator.clipboard.writeText) {
+          await navigator.clipboard.writeText(text);
+          return true;
+        }
+      } catch (_) { /* fallback below */ }
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        const ok = document.execCommand('copy');
+        document.body.removeChild(ta);
+        return ok;
+      } catch (_) { return false; }
+    }
+
+    function SyncSettingsForm(props) {
+      const compact = Boolean(props && props.compact);
+      const onNotify = props && typeof props.onNotify === 'function' ? props.onNotify : null;
+      const onSaved = props && typeof props.onSaved === 'function' ? props.onSaved : null;
+      const [form, setForm] = useState(null);
+      const [tokenInput, setTokenInput] = useState('');
+      const [tokenEdited, setTokenEdited] = useState(false);
+      const [showToken, setShowToken] = useState(false);
+      const [revealedToken, setRevealedToken] = useState('');
+      const [revealingToken, setRevealingToken] = useState(false);
+      const [generatedToken, setGeneratedToken] = useState('');
+      const [nodes, setNodes] = useState([]);
+      const [folders, setFolders] = useState([]);
+      const [renameDrafts, setRenameDrafts] = useState({});
+      const [loading, setLoading] = useState(true);
+      const [saving, setSaving] = useState('');
+      const [msg, setMsg] = useState(null);
+
+      const report = useCallback((text, tone) => {
+        setMsg({ text, tone: tone || 'info' });
+        if (onNotify) onNotify(text, tone || 'info');
+      }, [onNotify]);
+
+      const loadAll = useCallback(async () => {
+        setLoading(true);
+        try {
+          const [cfg, st] = await Promise.all([
+            api('/action', { method: 'POST', body: JSON.stringify({ action: 'get_config' }) }),
+            api('/state').catch(() => null),
+          ]);
+          const tun = cfg.tunnel || {};
+          setForm({
+            role: cfg.role === 'hub' ? 'hub' : 'node',
+            instanceId: cfg.instanceId || '',
+            displayName: cfg.displayName || '',
+            badgeLabel: cfg.badgeLabel || '',
+            badgeColor: cfg.badgeColor || (cfg.role === 'hub' ? 'blue' : 'teal'),
+            connectionMode: cfg.connectionMode === 'ssh-tunnel' ? 'ssh-tunnel' : 'direct',
+            hubOrigin: cfg.hubOrigin || '',
+            publicHubUrl: cfg.publicHubUrl || '',
+            lockWorkspaceFolders: Boolean(cfg.lockWorkspaceFolders),
+            tokenRef: cfg.tokenRef || 'DSH_SYNC_TOKEN',
+            tokenConfigured: Boolean(cfg.tokenConfigured),
+            tunnelHost: tun.host || '',
+            localForwardPort: Number(tun.localForwardPort || 13080),
+            remoteTargetPort: Number(tun.remoteTargetPort || 3080),
+            remoteReversePort: Number(tun.remoteReversePort || 13081),
+          });
+          setNodes(Array.isArray(cfg.nodes) ? cfg.nodes : (st && Array.isArray(st.nodes) ? st.nodes : []));
+          const allFolders = st && Array.isArray(st.folders) ? st.folders : [];
+          const localId = (st && st.local && st.local.instanceId) || cfg.instanceId || '';
+          const localList = allFolders.filter((f) => f && f.hostId === localId && f.workspaceId);
+          setFolders(localList);
+          setRenameDrafts((prev) => {
+            const next = Object.assign({}, prev);
+            for (const f of localList) {
+              if (next[f.key] === undefined) next[f.key] = f.title || '';
+            }
+            return next;
+          });
+        } catch (err) {
+          report('读取同步配置失败：' + (err.message || String(err)), 'error');
+        } finally {
+          setLoading(false);
+        }
+      }, [report]);
+
+      useEffect(() => { void loadAll(); }, [loadAll]);
+
+      const patch = (key, val) => setForm((prev) => (prev ? Object.assign({}, prev, { [key]: val }) : prev));
+
+      const buildSaveBody = (extra) => {
+        const base = {
+          action: 'save_config',
+          role: form.role,
+          instanceId: form.instanceId.trim(),
+          displayName: form.displayName.trim(),
+          badgeLabel: form.badgeLabel.trim(),
+          badgeColor: form.badgeColor,
+          connectionMode: form.connectionMode,
+          hubOrigin: form.hubOrigin.trim(),
+          publicHubUrl: form.publicHubUrl.trim(),
+          lockWorkspaceFolders: Boolean(form.lockWorkspaceFolders),
+          tunnel: {
+            enabled: form.connectionMode === 'ssh-tunnel',
+            host: form.tunnelHost.trim(),
+            localForwardPort: Number(form.localForwardPort) || 13080,
+            remoteTargetPort: Number(form.remoteTargetPort) || 3080,
+            remoteReversePort: Number(form.remoteReversePort) || 13081,
+          },
+        };
+        if (tokenEdited && tokenInput.trim()) base.token = tokenInput.trim();
+        return Object.assign(base, extra || {});
+      };
+
+      const toggleRevealToken = async () => {
+        if (showToken) {
+          setShowToken(false);
+          setRevealedToken('');
+          return;
+        }
+        if (tokenEdited) {
+          setShowToken(true);
+          return;
+        }
+        if (!form || !form.tokenConfigured) {
+          setShowToken(true);
+          return;
+        }
+        setRevealingToken(true);
+        try {
+          const res = await api('/action', { method: 'POST', body: JSON.stringify({ action: 'reveal_token' }) });
+          if (res && res.token) {
+            setRevealedToken(res.token);
+            setShowToken(true);
+          } else {
+            report('当前尚未保存 Token', 'warn');
+          }
+        } catch (err) {
+          report('读取 Token 失败：' + (err.message || String(err)), 'error');
+        } finally {
+          setRevealingToken(false);
+        }
+      };
+
+      const saveConfig = async (extra, okLabel) => {
+        if (!form) return;
+        setSaving(extra && extra.generateToken ? 'token' : 'save');
+        try {
+          const res = await api('/action', { method: 'POST', body: JSON.stringify(buildSaveBody(extra)) });
+          if (res.generatedToken) setGeneratedToken(res.generatedToken);
+          setTokenInput('');
+          setTokenEdited(false);
+          setShowToken(false);
+          setRevealedToken('');
+          report(okLabel || '配置已保存并热生效（正在重连链路）', 'success');
+          await loadAll();
+          try { await syncStore.refreshState(); } catch (_) { /* ignore */ }
+          if (onSaved) await onSaved(res);
+        } catch (err) {
+          report('保存失败：' + (err.message || String(err)), 'error');
+        } finally {
+          setSaving('');
+        }
+      };
+
+      const copyNodeParams = async () => {
+        if (!form) return;
+        const hubUrl = form.publicHubUrl.trim() || (typeof window !== 'undefined' ? (window.location.origin + (API_BASE.startsWith('/dsh/') ? '/dsh' : '')) : '');
+        const payload = {
+          role: 'node',
+          connectionMode: 'direct',
+          hubOrigin: hubUrl,
+          tokenRef: form.tokenRef || 'DSH_SYNC_TOKEN',
+        };
+        if (generatedToken) payload.token = generatedToken;
+        const text = JSON.stringify(payload, null, 2);
+        const ok = await copyText(text);
+        report(ok ? (generatedToken ? '已复制子节点接入参数（含本次生成 Token）' : '已复制子节点接入参数（Token 请使用两端一致的值）') : '复制失败，请手动复制', ok ? 'success' : 'error');
+      };
+
+      const submitRename = async (folder) => {
+        const nextTitle = String(renameDrafts[folder.key] || '').trim();
+        if (!nextTitle) { report('文件夹名称不能为空', 'error'); return; }
+        setSaving('rename:' + folder.key);
+        try {
+          await api('/action', { method: 'POST', body: JSON.stringify({ action: 'rename_folder', folderKey: folder.key, title: nextTitle }) });
+          report('已重命名文件夹为「' + nextTitle + '」并广播到所有节点', 'success');
+          await loadAll();
+          try { await syncStore.refreshState(); } catch (_) { /* ignore */ }
+          if (onSaved) await onSaved();
+        } catch (err) {
+          report('重命名失败：' + (err.message || String(err)), 'error');
+        } finally {
+          setSaving('');
+        }
+      };
+
+      if (loading && !form) {
+        return h('div', { className: 'dsh-sync-loading' }, h('span', { className: 'dsh-sync-spinner' }), '正在加载同步配置…');
+      }
+      if (!form) {
+        return h('div', { className: 'dsh-sync-empty' }, '无法读取同步配置。', h('div', { style: { marginTop: 8 } }, h('button', { type: 'button', className: 'dsh-sync-btn small', onClick: loadAll }, '重试')));
+      }
+
+      return h('div', { className: 'dsh-sync-settings-page' },
+        !compact ? h('div', null,
+          h('div', { style: { fontSize: 14, fontWeight: 650 } }, 'DSH 多节点同步中心配置'),
+          h('div', { style: { fontSize: 11.5, color: 'var(--dsw-alias-label-secondary)', marginTop: 3 } }, '支持 1 台公网总协调服务器（Hub）接入任意数量电脑/子节点（Node）。修改后立即热生效，Token 仅存入本机 DSH 凭据库，不写入明文配置。')
+        ) : null,
+        msg ? h('div', { className: 'dsh-sync-banner ' + (msg.tone === 'error' ? 'error' : msg.tone === 'success' ? '' : 'warn'), style: { margin: 0 } },
+          h('span', null, msg.tone === 'error' ? '⚠' : msg.tone === 'success' ? '✓' : 'ℹ'),
+          h('span', null, msg.text)
+        ) : null,
+        h('div', { className: 'dsh-sync-form-card' },
+          h('div', { style: { fontWeight: 600, fontSize: 12.5 } }, '1. 角色与节点身份'),
+          h('div', { className: 'dsh-sync-settings-grid' },
+            h('label', { className: 'dsh-sync-label' }, '节点角色',
+              h('select', { className: 'dsh-sync-select', value: form.role, onChange: (e) => patch('role', e.target.value) },
+                h('option', { value: 'hub' }, '公网总协调服务器 (Hub)'),
+                h('option', { value: 'node' }, '子节点主机 (Node)')
+              )
+            ),
+            h('label', { className: 'dsh-sync-label' }, '节点 ID（唯一标识）',
+              h('input', { className: 'dsh-sync-input', value: form.instanceId, placeholder: '例如：hub / pc-home / office-mac', onChange: (e) => patch('instanceId', e.target.value) })
+            ),
+            h('label', { className: 'dsh-sync-label' }, '显示名称',
+              h('input', { className: 'dsh-sync-input', value: form.displayName, placeholder: '例如：家里 Windows 主机', onChange: (e) => patch('displayName', e.target.value) })
+            ),
+            h('label', { className: 'dsh-sync-label' }, '文件夹角标文案（预览）',
+              h('div', { style: { display: 'flex', gap: 6, alignItems: 'center' } },
+                h('input', { className: 'dsh-sync-input', value: form.badgeLabel, maxLength: 12, placeholder: '例如：家里PC', onChange: (e) => patch('badgeLabel', e.target.value) }),
+                h('span', { className: 'dsh-sync-color-pill', style: { '--_c': badgeHex(form.badgeColor) } }, NODE_ICON_SVG(form.role === 'hub' ? 'cloud' : 'desktop', 12), (form.badgeLabel || form.displayName || form.instanceId || '节点').slice(0, 8))
+              )
+            ),
+            h('label', { className: 'dsh-sync-label' }, '角标颜色',
+              h('select', { className: 'dsh-sync-select', value: form.badgeColor, onChange: (e) => patch('badgeColor', e.target.value) },
+                BADGE_COLORS.map((c) => h('option', { key: c.id, value: c.id }, c.label + '（' + c.id + '）'))
+              )
+            )
+          ),
+          h('label', { className: 'dsh-sync-check', style: { marginTop: 2 } },
+            h('input', { type: 'checkbox', checked: Boolean(form.lockWorkspaceFolders), onChange: (e) => patch('lockWorkspaceFolders', e.target.checked) }),
+            h('span', null, '锁定工作区防误删（仅隐藏危险操作，所有文件夹仍保留原生右键重命名能力）')
+          )
+        ),
+        h('div', { className: 'dsh-sync-form-card' },
+          h('div', { style: { fontWeight: 600, fontSize: 12.5 } }, form.role === 'hub' ? '2. Hub 公网入口与认证 Token' : '2. 连接公网 Hub 与认证 Token'),
+          form.role === 'hub' ? h('div', { className: 'dsh-sync-settings-grid' },
+            h('label', { className: 'dsh-sync-label', style: { gridColumn: '1 / -1' } }, '对外公网地址（供子节点复制接入）',
+              h('input', { className: 'dsh-sync-input', value: form.publicHubUrl, placeholder: '例如：https://your-server.example/dsh 或 http://公网IP/dsh', onChange: (e) => patch('publicHubUrl', e.target.value) })
+            )
+          ) : h(React.Fragment, null,
+            h('div', { className: 'dsh-sync-settings-grid' },
+              h('label', { className: 'dsh-sync-label' }, '连接模式',
+                h('select', { className: 'dsh-sync-select', value: form.connectionMode, onChange: (e) => patch('connectionMode', e.target.value) },
+                  h('option', { value: 'direct' }, '公网直连 IP / URL（推荐）'),
+                  h('option', { value: 'ssh-tunnel' }, 'SSH 隧道')
+                )
+              ),
+              h('label', { className: 'dsh-sync-label' }, form.connectionMode === 'direct' ? 'Hub 公网地址' : '本地隧道地址',
+                h('input', { className: 'dsh-sync-input', value: form.hubOrigin, placeholder: form.connectionMode === 'direct' ? '例如：http://公网IP/dsh' : 'http://127.0.0.1:13080', onChange: (e) => patch('hubOrigin', e.target.value) })
+              )
+            ),
+            form.connectionMode === 'ssh-tunnel' ? h('div', { className: 'dsh-sync-settings-grid' },
+              h('label', { className: 'dsh-sync-label' }, 'SSH 主机别名',
+                h('input', { className: 'dsh-sync-input', value: form.tunnelHost, placeholder: '例如：my-server', onChange: (e) => patch('tunnelHost', e.target.value) })
+              ),
+              h('label', { className: 'dsh-sync-label' }, '本地转发端口',
+                h('input', { className: 'dsh-sync-input', type: 'number', value: form.localForwardPort, onChange: (e) => patch('localForwardPort', e.target.value) })
+              ),
+              h('label', { className: 'dsh-sync-label' }, '远端 DSH 端口',
+                h('input', { className: 'dsh-sync-input', type: 'number', value: form.remoteTargetPort, onChange: (e) => patch('remoteTargetPort', e.target.value) })
+              ),
+              h('label', { className: 'dsh-sync-label' }, '远端反向端口',
+                h('input', { className: 'dsh-sync-input', type: 'number', value: form.remoteReversePort, onChange: (e) => patch('remoteReversePort', e.target.value) })
+              )
+            ) : null
+          ),
+          h('div', { className: 'dsh-sync-form-row' },
+            h('label', { className: 'dsh-sync-label' }, '共享 Token（凭据键：' + form.tokenRef + ' · ' + (form.tokenConfigured ? '已配置' : '未配置') + '）',
+              h('div', { className: 'dsh-sync-input-wrap' },
+                h('input', {
+                  className: 'dsh-sync-input',
+                  type: showToken ? 'text' : 'password',
+                  autoComplete: 'new-password',
+                  value: tokenEdited ? tokenInput : (showToken ? revealedToken : ''),
+                  placeholder: form.tokenConfigured ? '留空表示保持现有 Token 不变（点右侧小眼睛查看）' : '粘贴与 Hub 一致的 Token，或点击右侧生成',
+                  onChange: (e) => { setTokenEdited(true); setTokenInput(e.target.value); },
+                }),
+                h('button', {
+                  type: 'button',
+                  className: 'dsh-sync-eye-btn',
+                  disabled: revealingToken,
+                  title: showToken ? '隐藏 Token' : '查看已保存的 Token',
+                  'aria-label': showToken ? '隐藏 Token' : '查看已保存的 Token',
+                  onClick: toggleRevealToken,
+                }, EYE_ICON_SVG(showToken)),
+                showToken && (tokenEdited ? tokenInput : revealedToken) ? h('button', {
+                  type: 'button',
+                  className: 'dsh-sync-btn small',
+                  style: { height: 30, flexShrink: 0 },
+                  onClick: async () => { const ok = await copyText(tokenEdited ? tokenInput : revealedToken); report(ok ? '已复制 Token' : '复制失败', ok ? 'success' : 'error'); },
+                }, '复制') : null
+              )
+            ),
+            h('button', { type: 'button', className: 'dsh-sync-btn small', disabled: Boolean(saving), onClick: () => saveConfig({ generateToken: true }, '已生成新 Token 并写入本机凭据库，请立即复制保存') }, saving === 'token' ? '生成中…' : '生成随机 Token')
+          ),
+          generatedToken ? h('div', { className: 'dsh-sync-token-box' },
+            h('div', { style: { fontWeight: 600 } }, '新生成的 Token（仅本次显示，关闭后不再明文展示）：'),
+            h('div', { className: 'dsh-sync-token-code' }, generatedToken),
+            h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap' } },
+              h('button', { type: 'button', className: 'dsh-sync-btn small', onClick: async () => { const ok = await copyText(generatedToken); report(ok ? '已复制 Token' : '复制失败', ok ? 'success' : 'error'); } }, '复制 Token'),
+              h('button', { type: 'button', className: 'dsh-sync-btn small ghost', onClick: () => setGeneratedToken('') }, '我已保存，隐藏')
+            )
+          ) : null,
+          h('div', { className: 'dsh-sync-form-actions', style: { flexWrap: 'wrap' } },
+            form.role === 'hub' ? h('button', { type: 'button', className: 'dsh-sync-btn small', onClick: copyNodeParams }, '一键复制子节点接入参数') : null,
+            h('button', { type: 'button', className: 'dsh-sync-btn small ghost', disabled: Boolean(saving), onClick: loadAll }, '刷新状态'),
+            h('button', { type: 'button', className: 'dsh-sync-btn small primary', disabled: Boolean(saving), onClick: () => saveConfig(null) }, saving === 'save' ? '保存中…' : '保存并应用')
+          )
+        ),
+        h('div', { className: 'dsh-sync-form-card' },
+          h('div', { style: { fontWeight: 600, fontSize: 12.5 } }, '3. 已接入节点（' + nodes.length + '）'),
+          nodes.length === 0
+            ? h('div', { style: { fontSize: 11.5, color: 'var(--dsw-alias-label-secondary)' } }, '当前仅本机在线。在另一台电脑安装本插件并填入 Hub 地址与同一 Token 后，会自动出现在这里。')
+            : h('div', { className: 'dsh-sync-node-grid' },
+              nodes.map((n) => h('div', { key: n.instanceId, className: 'dsh-sync-node-card' },
+                h('div', { className: 'dsh-sync-node-top' },
+                  h('span', { className: 'dsh-sync-dot ' + (n.online ? 'ok' : 'err') }),
+                  h('span', { className: 'dsh-sync-node-name', title: n.displayName || n.instanceId }, n.displayName || n.instanceId),
+                  h('span', { className: 'dsh-sync-color-pill', style: { '--_c': badgeHex(n.badgeColor || (n.role === 'hub' ? 'blue' : 'teal')) } }, NODE_ICON_SVG(n.role === 'hub' || n.instanceId === 'server' ? 'cloud' : 'desktop', 12), n.badgeLabel || n.instanceId)
+                ),
+                h('div', { className: 'dsh-sync-node-meta' },
+                  h('span', { className: 'dsh-sync-badge ' + (n.role === 'hub' ? 'host' : '') }, n.role === 'hub' ? 'Hub' : 'Node'),
+                  h('span', { className: 'dsh-sync-badge ' + (n.online ? 'shared' : 'err') }, n.online ? '在线' : '离线'),
+                  n.platformLabel ? h('span', null, n.platformLabel) : null,
+                  n.hostProfile && n.hostProfile.dshVersion ? h('span', null, 'DSH ' + n.hostProfile.dshVersion) : null,
+                  typeof n.sessionCount === 'number' ? h('span', null, n.sessionCount + ' 会话') : null
+                ),
+                h('div', { style: { fontSize: 10.5, color: 'var(--dsw-alias-label-secondary)', fontFamily: 'ui-monospace,SFMono-Regular,Consolas,monospace' } }, 'ID: ' + n.instanceId + (n.instanceId === form.instanceId ? '（本机）' : ''))
+              ))
+            )
+        ),
+        folders.length > 0 ? h('div', { className: 'dsh-sync-form-card' },
+          h('div', { style: { fontWeight: 600, fontSize: 12.5 } }, '4. 本机工作区文件夹重命名'),
+          h('div', { style: { fontSize: 11, color: 'var(--dsw-alias-label-secondary)' } }, '也可以直接在左侧工作区列表右键 → 重命名；重命名后会自动同步到所有已连接节点。'),
+          folders.map((f) => h('div', { key: f.key, className: 'dsh-sync-folder-row' },
+            h('span', { className: 'dsh-sync-color-pill', style: { '--_c': badgeHex(f.badgeColor || form.badgeColor) } }, NODE_ICON_SVG(form.role === 'hub' || f.hostId === 'server' ? 'cloud' : 'desktop', 12), f.badgeLabel || form.badgeLabel || f.hostId),
+            h('input', { className: 'dsh-sync-input', style: { flex: 1, minWidth: 150 }, value: renameDrafts[f.key] !== undefined ? renameDrafts[f.key] : (f.title || ''), onChange: (e) => setRenameDrafts((prev) => Object.assign({}, prev, { [f.key]: e.target.value })) }),
+            h('button', { type: 'button', className: 'dsh-sync-btn small', disabled: saving === 'rename:' + f.key, onClick: () => submitRename(f) }, saving === 'rename:' + f.key ? '保存中…' : '重命名')
+          ))
+        ) : null
+      );
+    }
+
+    function SettingsSectionView() {
+      return h('div', { style: { padding: '4px 0 18px' } }, h(SyncSettingsForm, { compact: false }));
+    }
+
+    function Trigger(props) {
+      const [open, setOpen] = useState(bus.open);
+      const store = useSyncStore();
+      useEffect(() => bus.subscribe(setOpen), []);
+      const online = store.snap && store.snap.status ? Boolean(store.snap.status.online) : null;
+      const wide = props.wide !== false;
+      const dotClass = online === true ? 'ok' : online === false ? 'err' : '';
+      return h('button', {
+        type: 'button',
+        className: 'dsh-sync-trigger' + (wide ? '' : ' rail'),
+        onClick: () => bus.setOpen(true),
+        title: '打开 DSH 多节点同步中心',
+        'aria-label': '打开 DSH 多节点同步中心',
+      }, ICON_SVG(18), h('span', { className: 'dsh-sync-dot ' + dotClass, 'aria-hidden': true }), wide ? h('span', { className: 'dsh-sync-trigger-label' }, '同步中心') : null);
+    }
+
+    function Overlay() {
+      const [open, setOpen] = useState(bus.open);
+      const [snap, setSnap] = useState(null);
+      const [loading, setLoading] = useState(false);
+      const [loadError, setLoadError] = useState('');
+      const [resourceTab, setResourceTab] = useState('memory');
+      const [busy, setBusy] = useState('');
+      const [notice, setNotice] = useState(null);
+      const [memoryForm, setMemoryForm] = useState({ open: false, title: '', content: '' });
+      const [memoryPreview, setMemoryPreview] = useState(null);
+      const [skillQuery, setSkillQuery] = useState('');
+      const [skillPreview, setSkillPreview] = useState(null);
+      const [scheduleForm, setScheduleForm] = useState({ open: false, folderKey: '', title: '', prompt: '', kind: 'daily', time: '09:00', everySeconds: 3600, afterSeconds: 3600 });
+      const refreshTimerRef = useRef(null);
+      const noticeTimerRef = useRef(null);
+      const panelRef = useRef(null);
+      const lastFocusRef = useRef(null);
+
+      useEffect(() => bus.subscribe(setOpen), []);
+
+      const showNotice = useCallback((message, tone) => {
+        setNotice({ message, tone: tone || 'info' });
+        if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
+        noticeTimerRef.current = setTimeout(() => setNotice(null), 4200);
+      }, []);
+
+      useEffect(() => {
+        if (!open) return undefined;
+        const onKey = (e) => { if (e.key === 'Escape') bus.setOpen(false); };
+        window.addEventListener('keydown', onKey);
+        return () => window.removeEventListener('keydown', onKey);
+      }, [open]);
+
+      useEffect(() => {
+        if (open) {
+          lastFocusRef.current = document.activeElement;
+          const timer = setTimeout(() => {
+            if (panelRef.current) panelRef.current.focus();
+          }, 40);
+          return () => clearTimeout(timer);
+        }
+        const previous = lastFocusRef.current;
+        if (previous && typeof previous.focus === 'function') {
+          try { previous.focus(); } catch { /* ignore */ }
+        }
+        return undefined;
+      }, [open]);
+
+      useEffect(() => {
+        if (!open) {
+          setLoadError('');
+          setNotice(null);
+          return undefined;
+        }
+        bus.focusSessionId = '';
+        setLoading(true);
+        setLoadError('');
+        let cancelled = false;
+        const loadFull = async () => {
+          try {
+            const state = await api('/state');
+            if (cancelled) return null;
+            setSnap(state);
+            return state;
+          } catch (error) {
+            if (!cancelled) setLoadError(error.message || String(error));
+            return null;
+          }
+        };
+        const scheduleRefresh = () => {
+          if (refreshTimerRef.current || cancelled) return;
+          refreshTimerRef.current = setTimeout(() => {
+            refreshTimerRef.current = null;
+            void loadFull();
+          }, 350);
+        };
+        let lastStoreVersion = syncStore.version;
+        const unsubStore = syncStore.subscribe(() => {
+          if (syncStore.version !== lastStoreVersion) {
+            lastStoreVersion = syncStore.version;
+            scheduleRefresh();
+          }
+        });
+        void loadFull().finally(() => { if (!cancelled) setLoading(false); });
+        return () => {
+          cancelled = true;
+          unsubStore();
+          if (refreshTimerRef.current) { clearTimeout(refreshTimerRef.current); refreshTimerRef.current = null; }
+        };
+      }, [open]);
+
+      useEffect(() => {
+        if (!snap) return;
+        const defaultFolder = (snap.folders || [])[0];
+        if (defaultFolder) {
+          setScheduleForm((prev) => prev.folderKey ? prev : Object.assign({}, prev, { folderKey: defaultFolder.key }));
+        }
+      }, [snap]);
+
+      async function refreshState() {
+        try {
+          const state = await api('/state');
+          setSnap(state);
+          return state;
+        } catch (error) { showNotice(error.message || String(error), 'error'); return null; }
+      }
+
+      async function doAction(body, successMessage) {
+        setBusy(body.action);
+        try {
+          const result = await api('/action', { method: 'POST', body: JSON.stringify(body) });
+          if (successMessage) showNotice(successMessage, 'success');
+          return result;
+        } catch (error) {
+          showNotice(error.message || String(error), 'error');
+          return null;
+        } finally {
+          setBusy('');
+        }
+      }
+
+      async function syncNow() {
+        const result = await doAction({ action: 'sync_now' }, '已触发双端并集同步');
+        if (result) await refreshState();
+      }
+
+      async function reconnectNow() {
+        const result = await doAction({ action: 'reconnect' }, '已请求立即重拨对端');
+        if (result) {
+          await new Promise((r) => setTimeout(r, 1500));
+          await refreshState();
+        }
+      }
+
+      async function submitSchedule() {
+        const form = scheduleForm;
+        if (!form.title.trim() || !form.prompt.trim()) { showNotice('请填写定时任务标题和内容', 'error'); return; }
+        const timing = form.kind === 'daily' ? { kind: 'daily', time: form.time }
+          : form.kind === 'every' ? { kind: 'every', everySeconds: Number(form.everySeconds) }
+            : { kind: 'after', afterSeconds: Number(form.afterSeconds) };
+        const result = await doAction({ action: 'create_schedule', folderKey: form.folderKey, title: form.title.trim(), prompt: form.prompt.trim(), timing }, '定时任务已创建，由所属主机执行');
+        if (result) {
+          setScheduleForm((prev) => Object.assign({}, prev, { open: false, title: '', prompt: '' }));
+          await refreshState();
+        }
+      }
+
+      async function scheduleOp(item, op) {
+        if (op === 'delete' && !window.confirm('确定删除定时任务「' + item.title + '」？此操作会同步到执行主机。')) return;
+        await doAction({ action: 'schedule_op', scheduleKey: item.key, op }, op === 'run' ? '已请求立即运行' : '定时任务已更新');
+        await refreshState();
+      }
+
+      async function submitMemory() {
+        if (!memoryForm.content.trim()) { showNotice('请输入共享记忆内容', 'error'); return; }
+        const result = await doAction({ action: 'add_memory', title: memoryForm.title.trim(), content: memoryForm.content.trim() }, '共享记忆已写入并同步');
+        if (result) {
+          setMemoryForm({ open: false, title: '', content: '' });
+          await refreshState();
+        }
+      }
+
+      async function deleteMemory(path) {
+        if (!window.confirm('确定删除共享记忆 ' + path + '？此操作会同步到另一端。')) return;
+        const result = await doAction({ action: 'delete_memory', path }, '共享记忆已删除');
+        if (result) { setMemoryPreview(null); await refreshState(); }
+      }
+
+      async function openMemory(item) {
+        try {
+          const payload = await api('/resource?kind=memory&path=' + encodeURIComponent(item.path));
+          setMemoryPreview(payload);
+        } catch (error) { showNotice(error.message || String(error), 'error'); }
+      }
+
+      async function openSkill(item) {
+        try {
+          const payload = await api('/resource?kind=skill&name=' + encodeURIComponent(item.name));
+          setSkillPreview(payload);
+        } catch (error) { showNotice(error.message || String(error), 'error'); }
+      }
+
+      async function syncModelsNow() {
+        setBusy('sync-models');
+        try {
+          await api('/action', { method: 'POST', body: JSON.stringify({ action: 'sync-models' }) });
+          await refreshState();
+          showNotice('已触发第三方模型配置与密钥同步', 'success');
+        } catch (error) {
+          showNotice(error.message || String(error), 'error');
+        } finally {
+          setBusy('');
+        }
+      }
+
+      async function syncPluginsNow() {
+        setBusy('sync_plugins');
+        try {
+          await api('/action', { method: 'POST', body: JSON.stringify({ action: 'sync_plugins' }) });
+          await refreshState();
+          showNotice('已触发双端插件清单同步与自适应检查', 'success');
+        } catch (error) {
+          showNotice(error.message || String(error), 'error');
+        } finally {
+          setBusy('');
+        }
+      }
+
+      async function setPluginOverride(name, mode) {
+        await doAction({ action: 'plugin_override', name, mode }, '插件适配策略已更新');
+        await refreshState();
+      }
+
+      async function togglePluginInstallOrEnable(item, enabled) {
+        if (!item.localInstalled) {
+          await doAction({ action: 'plugin_override', name: item.name, mode: 'force-on' }, '已开始安装并启用 ' + item.name);
+        } else {
+          await doAction({ action: 'plugin_toggle', name: item.name, enabled }, (enabled ? '已启用 ' : '已禁用 ') + item.name);
+        }
+        await refreshState();
+      }
+
+      async function setSkillOverride(name, value) {
+        const platforms = value === 'all' ? ['win32', 'linux'] : value === 'win32' ? ['win32'] : value === 'linux' ? ['linux'] : null;
+        await doAction({ action: 'skill_override', name, platforms }, '技能平台适配策略已更新');
+        await refreshState();
+      }
+
+      const folders = snap ? snap.folders || [] : [];
+      const filteredSkills = useMemo(() => {
+        const list = snap ? snap.skills || [] : [];
+        const q = skillQuery.trim().toLowerCase();
+        if (!q) return list;
+        return list.filter((s) => (s.name + ' ' + (s.description || '')).toLowerCase().includes(q));
+      }, [snap, skillQuery]);
+      const status = snap ? snap.status || {} : {};
+      const online = Boolean(status.online);
+      const tokenMissing = status.tokenConfigured === false || status.status === 'token-missing';
+      const history = snap ? snap.history || { pending: 0, ready: 0, remoteTotal: 0 } : { pending: 0, ready: 0, remoteTotal: 0 };
+      const progressPercent = history.remoteTotal > 0 ? Math.round(((history.remoteTotal - history.pending) / history.remoteTotal) * 100) : 100;
+
+      if (!open) return null;
+
+      const header = h('header', { className: 'dsh-sync-header' },
+        h('div', { className: 'dsh-sync-head-row' },
+          h('div', { className: 'dsh-sync-brand' },
+            h('div', { className: 'dsh-sync-brand-icon' }, ICON_SVG(24)),
+            h('div', { style: { minWidth: 0 } },
+              h('div', { className: 'dsh-sync-title' }, 'DSH 多节点同步中心'),
+              h('div', { className: 'dsh-sync-subtitle' },
+                (() => {
+                  const localPart = snap ? (snap.local.displayName + '（' + (snap.local.role === 'hub' ? 'Hub·' : 'Node·') + snap.local.platformLabel + '）') : '本机';
+                  const nodeList = (snap && Array.isArray(snap.nodes)) ? snap.nodes : (Array.isArray(status.nodes) ? status.nodes : []);
+                  const others = nodeList.filter((n) => n && (!snap || !snap.local || n.instanceId !== snap.local.instanceId));
+                  if (others.length === 0) return localPart + '  ·  等待其他节点接入';
+                  if (others.length === 1) return localPart + '  ⇄  ' + (others[0].displayName || others[0].instanceId) + '（' + (others[0].platformLabel || others[0].platform || '') + (others[0].online ? '' : '·离线') + '）';
+                  const onlineCount = others.filter((n) => n.online).length;
+                  return localPart + '  ⇄  ' + onlineCount + '/' + others.length + ' 个远程节点在线';
+                })()
+              )
+            )
+          ),
+          h('div', { className: 'dsh-sync-head-actions' },
+            h('span', { className: 'dsh-sync-status', title: status.lastError || '', 'aria-live': 'polite' },
+              h('span', { className: 'dsh-sync-dot ' + statusTone(status.status, online) }),
+              h('span', null, statusLabel(status.status)),
+              status.lastSyncAt ? h('span', { style: { color: 'var(--dsw-alias-label-secondary)' } }, '· ' + formatTime(status.lastSyncAt)) : null
+            ),
+            online
+              ? h('button', { type: 'button', className: 'dsh-sync-btn', disabled: busy === 'sync_now', onClick: syncNow, title: '重新交换并集信息并补齐缺失历史' }, busy === 'sync_now' ? h('span', { className: 'dsh-sync-spinner' }) : null, '立即同步')
+              : h('button', { type: 'button', className: 'dsh-sync-btn', disabled: busy === 'reconnect', onClick: reconnectNow, title: '立即重拨对端；token 或隧道修复后不必等待退避' }, busy === 'reconnect' ? h('span', { className: 'dsh-sync-spinner' }) : null, '重新连接'),
+            h('button', { type: 'button', className: 'dsh-sync-icon-btn dsh-sync-close', onClick: () => bus.setOpen(false), 'aria-label': '关闭同步中心', title: '关闭（Esc）' }, '×')
+          )
+        ),
+        h('div', { className: 'dsh-sync-tabs' },
+          h('div', { className: 'dsh-sync-tab-group' },
+            h('button', { type: 'button', className: 'dsh-sync-tab' + (resourceTab === 'memory' ? ' active' : ''), onClick: () => { setResourceTab('memory'); setMemoryPreview(null); } }, '记忆 ' + (snap ? snap.counts.memory : '')),
+            h('button', { type: 'button', className: 'dsh-sync-tab' + (resourceTab === 'skills' ? ' active' : ''), onClick: () => { setResourceTab('skills'); setSkillPreview(null); } }, '技能 ' + (snap ? snap.counts.skills : '')),
+            h('button', { type: 'button', className: 'dsh-sync-tab' + (resourceTab === 'schedules' ? ' active' : ''), onClick: () => { setResourceTab('schedules'); setSkillPreview(null); } }, '定时任务 ' + (snap ? snap.counts.schedules : '')),
+            h('button', { type: 'button', className: 'dsh-sync-tab' + (resourceTab === 'plugins' ? ' active' : ''), onClick: () => { setResourceTab('plugins'); setSkillPreview(null); } }, '插件 ' + (snap && typeof snap.counts.plugins === 'number' ? snap.counts.plugins : '')),
+            h('button', { type: 'button', className: 'dsh-sync-tab' + (resourceTab === 'models' ? ' active' : ''), onClick: () => { setResourceTab('models'); setSkillPreview(null); } }, '第三方模型 ' + (snap && typeof snap.counts.models === 'number' ? snap.counts.models : '')),
+            h('button', { type: 'button', className: 'dsh-sync-tab' + (resourceTab === 'nodes' ? ' active' : ''), onClick: () => { setResourceTab('nodes'); setSkillPreview(null); setMemoryPreview(null); } }, '节点与配置')
+          ),
+          h('div', { className: 'dsh-sync-mini-stats' },
+            h('span', null, '会话 ' + (snap ? snap.counts.sessions : '—')),
+            h('span', null, '运行 ' + (snap ? snap.counts.running : '—')),
+            h('span', null, '技能 ' + (snap ? snap.counts.skills : '—')),
+            h('span', null, '插件 ' + (snap && typeof snap.counts.plugins === 'number' ? snap.counts.plugins : '—')),
+            h('span', null, '定时 ' + (snap ? snap.counts.schedules : '—')),
+            h('span', null, '模型 ' + (snap && typeof snap.counts.models === 'number' ? snap.counts.models : '—')),
+            snap && snap.counts.sharedMemory ? h('span', null, '共享记忆 ' + snap.counts.sharedMemory) : null
+          )
+        ),
+        h('div', { className: 'dsh-sync-progress', title: history.pending > 0 ? ('正在补齐 ' + history.pending + ' 个会话的历史') : '并集历史已齐' },
+          h('span', { style: { width: Math.max(0, Math.min(100, progressPercent)) + '%' } })
+        ),
+        h('div', { className: 'dsh-sync-progress-line', role: 'progressbar', 'aria-valuemin': 0, 'aria-valuemax': history.remoteTotal || 0, 'aria-valuenow': Math.max(0, (history.remoteTotal || 0) - history.pending), 'aria-label': '对端会话历史同步进度' },
+          history.pending > 0
+            ? '历史 ' + ((history.remoteTotal || 0) - history.pending) + '/' + (history.remoteTotal || 0) + ' · 补齐中'
+            : '历史已齐 · 对端 ' + (history.remoteTotal || 0) + ' 个会话'
+        )
+      );
+
+      const banners = [];
+      if (tokenMissing) {
+        banners.push(h('div', { key: 'token', className: 'dsh-sync-banner warn' }, h('span', null, '⚠'),
+          h('div', null,
+            '固定 Token 尚未配置：请在两端凭据文件的 refs 下设置同一个 ' + (status.tokenRef || 'DSH_SYNC_TOKEN') + '（只填名称，不要写进配置或仓库）。当前状态：' + statusLabel(status.status) + '。',
+            h('div', { style: { marginTop: 6 } },
+              h('button', { type: 'button', className: 'dsh-sync-btn small', disabled: busy === 'reconnect', onClick: reconnectNow }, '配置好后重新连接')
+            )
+          )));
+      } else if (!online && snap) {
+        const offlineText = status.lastError
+          ? '对端尚未连通：' + status.lastError + '（已重试 ' + (status.reconnectAttempt || 0) + ' 次）。本地已有 ' + snap.counts.sessions + ' 个会话缓存；隧道或 token 修好后会自动补齐并集与历史。'
+          : '对端尚未连通，正在自动重连（已重试 ' + (status.reconnectAttempt || 0) + ' 次）。本地已有 ' + snap.counts.sessions + ' 个会话缓存；对端恢复后会自动补齐并集与历史。';
+        banners.push(h('div', { key: 'offline', className: 'dsh-sync-banner ' + (status.lastError ? 'error' : 'warn') }, h('span', null, '⚠'),
+          h('div', null, offlineText,
+            h('div', { style: { marginTop: 6 } },
+              h('button', { type: 'button', className: 'dsh-sync-btn small', disabled: busy === 'reconnect', onClick: reconnectNow }, busy === 'reconnect' ? '连接中…' : '立即重新连接')
+            )
+          )));
+      }
+      if (loadError) banners.push(h('div', { key: 'loaderr', className: 'dsh-sync-banner error' }, h('span', null, '⚠'), h('div', null, '读取同步中心失败：' + loadError + '。请刷新页面或检查 DSH 日志。')));
+
+      const memoryList = snap ? snap.memory || [] : [];
+      const skills = filteredSkills;
+      const schedules = snap ? snap.schedules || [] : [];
+      const resourceContent = resourceTab === 'memory'
+        ? h(React.Fragment, null,
+          h('div', { className: 'dsh-sync-resource-toolbar' },
+            h('div', { className: 'hint' }, '共享记忆实时同步并注入两端上下文；主机专属记忆按 hosts/<主机>/ 隔离，不覆盖原生记忆。'),
+            h('button', { type: 'button', className: 'dsh-sync-btn small primary', onClick: () => setMemoryForm((v) => Object.assign({}, v, { open: !v.open })) }, memoryForm.open ? '收起' : '＋ 新增共享记忆')
+          ),
+          memoryForm.open ? h('div', { className: 'dsh-sync-form-card' },
+            h('div', { className: 'dsh-sync-form-row' },
+              h('label', { className: 'dsh-sync-label' }, '标题', h('input', { className: 'dsh-sync-input', value: memoryForm.title, placeholder: '例如：项目约定', onChange: (e) => setMemoryForm(Object.assign({}, memoryForm, { title: e.target.value })) }))
+            ),
+            h('label', { className: 'dsh-sync-label' }, '内容（Markdown）', h('textarea', { className: 'dsh-sync-textarea', value: memoryForm.content, placeholder: '写入会实时出现在另一端，并进入两端会话上下文。', onChange: (e) => setMemoryForm(Object.assign({}, memoryForm, { content: e.target.value })) })),
+            h('div', { className: 'dsh-sync-form-actions' },
+              h('button', { type: 'button', className: 'dsh-sync-btn ghost small', onClick: () => setMemoryForm({ open: false, title: '', content: '' }) }, '取消'),
+              h('button', { type: 'button', className: 'dsh-sync-btn primary small', disabled: busy === 'add_memory', onClick: submitMemory }, busy === 'add_memory' ? '写入中…' : '保存并同步')
+            )
+          ) : null,
+          h('div', { className: 'dsh-sync-resource-split' },
+            h('div', { className: 'dsh-sync-resource-list' },
+              memoryList.length === 0 ? h('div', { className: 'dsh-sync-empty' }, '暂无记忆文件') : null,
+              memoryList.map((item) => h('button', { key: item.path, type: 'button', className: 'dsh-sync-item' + (memoryPreview && memoryPreview.path === item.path ? ' active' : ''), onClick: () => openMemory(item) },
+                h('div', { className: 'dsh-sync-item-title' }, item.shared ? '共享记忆' : (item.hostId === (snap && snap.local.instanceId) ? '本机记忆' : '对端记忆'), h('span', { className: 'dsh-sync-badge ' + (item.shared ? 'shared' : '') }, item.shared ? '共享' : item.hostId)),
+                h('div', { className: 'dsh-sync-item-desc' }, item.path),
+                h('div', { className: 'dsh-sync-item-meta' }, h('span', null, formatBytes(item.size)), h('span', null, formatTime(item.updatedAt)), item.adaptation ? h('span', { className: 'dsh-sync-badge', title: item.adaptation.reason }, item.shared ? '全端注入' : item.adaptation.platformLabel) : null, item.shared ? h('span', { className: 'dsh-sync-badge warn' }, '实时同步') : null)
+              ))
+            ),
+            h('div', { className: 'dsh-sync-resource-preview' },
+              memoryPreview ? h(React.Fragment, null,
+                h('h3', null, memoryPreview.path),
+                h('div', { className: 'meta' }, h('span', { className: 'dsh-sync-badge host' }, memoryPreview.entry && memoryPreview.entry.shared ? '共享记忆' : (memoryPreview.entry ? memoryPreview.entry.hostId : '')), h('span', null, formatBytes(memoryPreview.entry && memoryPreview.entry.size)), memoryPreview.entry && memoryPreview.entry.shared ? h('button', { type: 'button', className: 'dsh-sync-btn danger small', onClick: () => deleteMemory(memoryPreview.path) }, '删除共享记忆') : null),
+                h('pre', null, memoryPreview.content || '（空文件）')
+              ) : h('div', { className: 'dsh-sync-empty' }, '选择左侧记忆文件查看内容。\n共享记忆由两端共同维护；对端专属记忆只读镜像。')
+            )
+          )
+        )
+        : resourceTab === 'skills'
+          ? h(React.Fragment, null,
+            h('div', { className: 'dsh-sync-resource-toolbar' },
+              h('div', { className: 'hint' }, '技能并集按主机文本资产同步到各自的 $DSH_HOME/skills；本机原有技能不被覆盖，平台不匹配的技能仍保留但标记为未启用。'),
+              h('input', { className: 'dsh-sync-input', style: { width: 220 }, value: skillQuery, placeholder: '搜索技能名或描述…', onChange: (e) => setSkillQuery(e.target.value) })
+            ),
+            h('div', { className: 'dsh-sync-resource-split' },
+              h('div', { className: 'dsh-sync-resource-list' },
+                skills.length === 0 ? h('div', { className: 'dsh-sync-empty' }, '没有匹配的技能') : null,
+                skills.map((item) => h('button', { key: item.name, type: 'button', className: 'dsh-sync-item' + (skillPreview && skillPreview.name === item.name ? ' active' : ''), onClick: () => openSkill(item) },
+                  h('div', { className: 'dsh-sync-item-title' }, item.name, h('span', { className: 'dsh-sync-badge ' + (item.activeOnThisHost ? 'shared' : 'warn') }, item.activeOnThisHost ? '本机可用' : '平台不适用')),
+                  h('div', { className: 'dsh-sync-item-desc' }, item.description),
+                  h('div', { className: 'dsh-sync-item-meta' }, h('span', { className: 'dsh-sync-badge host' }, item.sourceHost === (snap && snap.local.instanceId) ? '本机来源' : '对端来源'), h('span', null, platformText(item.platforms)), h('span', null, item.fileCount + ' 个文本文件'), h('span', null, formatBytes(item.size)))
+                ))
+              ),
+              h('div', { className: 'dsh-sync-resource-preview' },
+                skillPreview ? h(React.Fragment, null,
+                  h('h3', null, skillPreview.name),
+                  h('div', { className: 'meta' },
+                    h('span', { className: 'dsh-sync-badge host' }, platformText(skillPreview.meta.platforms)),
+                    h('span', null, '来源：' + skillPreview.meta.sourceHost),
+                    h('span', null, formatBytes(skillPreview.meta.size)),
+                    h('span', null, formatTime(skillPreview.meta.updatedAt)),
+                    (() => {
+                      const sk = (snap && Array.isArray(snap.skills)) ? snap.skills.find((x) => x.name === skillPreview.name) : null;
+                      const curVal = sk && Array.isArray(sk.overridePlatforms) && sk.overridePlatforms.length > 0
+                        ? (sk.overridePlatforms.includes('win32') && sk.overridePlatforms.includes('linux') ? 'all' : sk.overridePlatforms[0])
+                        : 'auto';
+                      return h('select', {
+                        className: 'dsh-sync-select',
+                        style: { width: 'auto', height: 24, fontSize: 11, padding: '1px 6px' },
+                        value: curVal,
+                        title: '覆盖此技能的适用平台（不兼容时本机自动跳过物化）',
+                        onChange: (e) => setSkillOverride(skillPreview.name, e.target.value),
+                      },
+                        h('option', { value: 'auto' }, '自动识别'),
+                        h('option', { value: 'all' }, '全平台'),
+                        h('option', { value: 'win32' }, '仅 Windows'),
+                        h('option', { value: 'linux' }, '仅 Linux')
+                      );
+                    })()
+                  ),
+                  (() => {
+                    const sk = (snap && Array.isArray(snap.skills)) ? snap.skills.find((x) => x.name === skillPreview.name) : null;
+                    return sk && sk.adaptation && sk.adaptation.reason ? h('div', { style: { fontSize: 11, color: 'var(--dsw-alias-label-secondary)', marginBottom: 8 } }, '适配说明：' + sk.adaptation.reason) : null;
+                  })(),
+                  h('pre', null, (skillPreview.files.find((f) => f.path === 'SKILL.md') || { content: '（未找到 SKILL.md）' }).content)
+                ) : h('div', { className: 'dsh-sync-empty' }, '选择左侧技能查看 SKILL.md 正文。\n两端技能会自动写入各自 $DSH_HOME/skills，路径已按当前主机重写；不兼容平台会自动跳过物化。')
+              )
+            )
+          )
+          : resourceTab === 'plugins'
+          ? (() => {
+            const pluginList = (snap && Array.isArray(snap.plugins)) ? snap.plugins : [];
+            const hp = (snap && snap.local && snap.local.hostProfile) || {};
+            const vp = typeof window !== 'undefined' ? (window.innerWidth <= 640 ? '手机竖屏 (' + window.innerWidth + 'px)' : window.innerWidth <= 900 ? '窄屏 (' + window.innerWidth + 'px)' : '宽屏 (' + window.innerWidth + 'px)') : '未知';
+            return h(React.Fragment, null,
+              h('div', { className: 'dsh-sync-resource-toolbar' },
+                h('div', { className: 'hint' },
+                  '自动双向同步两端已安装插件（npm / 本地源码），并按系统与屏幕形态自适应启停。当前端：' + (hp.profileLabel || '本机') + ' · 视口：' + vp + '。'
+                ),
+                h('button', { type: 'button', className: 'dsh-sync-btn small primary', disabled: busy === 'sync_plugins', onClick: syncPluginsNow }, busy === 'sync_plugins' ? '同步中…' : '立即同步插件')
+              ),
+              h('div', { className: 'dsh-sync-resource-list', style: { width: '100%', flex: 1 } },
+                pluginList.length === 0
+                  ? h('div', { className: 'dsh-sync-empty' }, '尚未检测到第三方已安装插件。点击「立即同步插件」扫描并拉取对端插件。')
+                  : pluginList.map((item) => {
+                    const ad = item.adaptation || {};
+                    const localStatus = item.localInstalled
+                      ? (item.localEnabled ? '本机已启用' : '本机已安装（未启用）')
+                      : (ad.platformOk === false ? '本机系统不适用' : '本机未安装');
+                    const peerStatus = item.peerInstalled
+                      ? (item.peerEnabled ? '对端已启用' : '对端已安装')
+                      : '仅本机';
+                    return h('div', { key: item.name, className: 'dsh-sync-schedule' },
+                      h('div', { className: 'dsh-sync-schedule-top' },
+                        h('span', { className: 'dsh-sync-dot ' + (item.localEnabled ? 'ok' : item.localInstalled ? 'warn' : '') }),
+                        h('span', { className: 'dsh-sync-schedule-title' }, item.name + (item.version ? (' @' + item.version) : '')),
+                        h('span', { className: 'dsh-sync-badge host' }, item.sourceType === 'npm' ? 'npm 包' : '本地源码'),
+                        h('span', { className: 'dsh-sync-badge ' + (item.localEnabled ? 'shared' : 'warn') }, localStatus),
+                        h('span', { className: 'dsh-sync-badge' }, peerStatus)
+                      ),
+                      item.description ? h('div', { className: 'dsh-sync-item-desc', style: { WebkitLineClamp: 2 } }, item.description) : null,
+                      h('div', { className: 'dsh-sync-item-meta' },
+                        ad.platformLabel ? h('span', { className: 'dsh-sync-badge' }, '系统：' + ad.platformLabel) : null,
+                        ad.surfaceLabel ? h('span', { className: 'dsh-sync-badge' }, '形态：' + ad.surfaceLabel) : null,
+                        ad.viewportLabel ? h('span', { className: 'dsh-sync-badge' }, '分辨率：' + ad.viewportLabel) : null,
+                        ad.dshEngine ? h('span', { className: 'dsh-sync-badge' }, 'DSH 要求：' + ad.dshEngine) : null,
+                        ad.dshVersionOk === false ? h('span', { className: 'dsh-sync-badge err' }, 'DSH 版本不兼容') : null,
+                        item.filesCount ? h('span', null, item.filesCount + ' 个文件') : null,
+                        item.size ? h('span', null, formatBytes(item.size)) : null
+                      ),
+                      ad.dshVersionOk === false && ad.installBlockedReason ? h('div', { style: { fontSize: 11, color: 'var(--dsw-alias-state-error-primary)' } }, '版本拦截：' + ad.installBlockedReason) : null,
+                      ad.reason ? h('div', { style: { fontSize: 11, color: 'var(--dsw-alias-label-secondary)' } }, '适配策略：' + ad.reason) : null,
+                      item.lastInstallError ? h('div', { style: { fontSize: 11, color: 'var(--dsw-alias-state-error-primary)' } }, '最近同步错误：' + item.lastInstallError) : null,
+                      h('div', { className: 'dsh-sync-schedule-actions' },
+                        h('select', {
+                          className: 'dsh-sync-select',
+                          style: { width: 'auto', height: 26, fontSize: 11 },
+                          value: item.overrideMode || 'auto',
+                          disabled: Boolean(busy),
+                          onChange: (e) => setPluginOverride(item.name, e.target.value),
+                        },
+                          h('option', { value: 'auto' }, '自动适配'),
+                          h('option', { value: 'force-on' }, '本机强制启用'),
+                          h('option', { value: 'force-off' }, '本机强制禁用')
+                        ),
+                        !item.localInstalled
+                          ? h('button', { type: 'button', className: 'dsh-sync-btn small primary', disabled: Boolean(busy), onClick: () => togglePluginInstallOrEnable(item, true) }, '安装到本机')
+                          : h('button', { type: 'button', className: 'dsh-sync-btn small', disabled: Boolean(busy), onClick: () => togglePluginInstallOrEnable(item, !item.localEnabled) }, item.localEnabled ? '本机禁用' : '本机启用')
+                      )
+                    );
+                  })
+              )
+            );
+          })()
+        : resourceTab === 'nodes'
+          ? h('div', { className: 'dsh-sync-settings-scroll' },
+            h(SyncSettingsForm, { compact: true, onNotify: showNotice, onSaved: async () => { await refreshState(); } })
+          )
+        : resourceTab === 'models'
+            ? h(React.Fragment, null,
+              h('div', { className: 'dsh-sync-resource-toolbar' },
+                h('div', { className: 'hint' }, '自动双向同步两端 cordis.patch.yml 中的第三方 API 模型配置（llm-pi-ai）及对应 API Key 凭据；本机回环地址（127.0.0.1）与对端外网地址自动保留不互覆。'),
+                h('button', { type: 'button', className: 'dsh-sync-btn small primary', disabled: busy === 'sync-models', onClick: syncModelsNow }, busy === 'sync-models' ? '同步中…' : '立即同步模型')
+              ),
+              h('div', { className: 'dsh-sync-resource-list', style: { width: '100%', flex: 1 } },
+                (!snap || !Array.isArray(snap.models) || snap.models.length === 0)
+                  ? h('div', { className: 'dsh-sync-empty' }, '当前尚未检测到第三方 API 模型提供方。')
+                  : snap.models.map((item) => h('div', { key: item.id, className: 'dsh-sync-schedule' },
+                    h('div', { className: 'dsh-sync-schedule-top' },
+                      h('span', { className: 'dsh-sync-dot ' + (item.hasApiKey ? 'ok' : 'warn') }),
+                      h('span', { className: 'dsh-sync-schedule-title' }, (item.displayName || item.id) + (item.displayName && item.displayName !== item.id ? ' (' + item.id + ')' : '')),
+                      h('span', { className: 'dsh-sync-badge host' }, item.api || 'custom'),
+                      h('span', { className: 'dsh-sync-badge ' + (item.hasApiKey ? 'shared' : 'warn') }, item.hasApiKey ? '已配置密钥' : '未配置密钥'),
+                      h('span', { className: 'dsh-sync-badge' }, (item.modelCount || 0) + ' 个模型')
+                    ),
+                    h('div', { className: 'dsh-sync-item-meta' },
+                      item.baseURL ? h('span', null, item.baseURL) : null,
+                      item.baseURL ? h('span', { className: 'dsh-sync-badge' }, /127\.0\.0\.1|localhost/.test(item.baseURL) ? '本机回环直连' : '跨网访问') : null,
+                      item.apiKeyEnv ? h('span', null, '凭据: ' + item.apiKeyEnv) : null,
+                      item.originHost ? h('span', null, '最近变更: ' + item.originHost) : null,
+                      item.updatedAt ? h('span', null, formatTime(item.updatedAt)) : null
+                    ),
+                    Array.isArray(item.models) && item.models.length > 0
+                      ? h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 5, marginTop: 4 } },
+                        item.models.map((m) => h('span', { key: m.id, className: 'dsh-sync-badge', title: m.id }, m.name || m.id))
+                      )
+                      : null
+                  ))
+              )
+            )
+            : h(React.Fragment, null,
+              h('div', { className: 'dsh-sync-resource-toolbar' },
+                h('div', { className: 'hint' }, '定时任务只由所属主机执行一次，另一端只读镜像并显示状态；在任一端新建时，选择目标文件夹即可交给对应主机。'),
+                h('button', { type: 'button', className: 'dsh-sync-btn small primary', onClick: () => setScheduleForm((v) => Object.assign({}, v, { open: !v.open })) }, scheduleForm.open ? '收起' : '＋ 新建定时任务')
+              ),
+              scheduleForm.open ? h('div', { className: 'dsh-sync-form-card' },
+                h('div', { className: 'dsh-sync-form-row' },
+                  h('label', { className: 'dsh-sync-label' }, '执行文件夹 / 主机', h('select', { className: 'dsh-sync-select', value: scheduleForm.folderKey, onChange: (e) => setScheduleForm(Object.assign({}, scheduleForm, { folderKey: e.target.value })) }, folders.map((f) => h('option', { key: f.key, value: f.key }, f.title + ' · ' + f.hostLabel)))),
+                  h('label', { className: 'dsh-sync-label' }, '规则', h('select', { className: 'dsh-sync-select', value: scheduleForm.kind, onChange: (e) => setScheduleForm(Object.assign({}, scheduleForm, { kind: e.target.value })) }, h('option', { value: 'daily' }, '每天'), h('option', { value: 'every' }, '每隔 N 秒'), h('option', { value: 'after' }, 'N 秒后执行一次'))),
+                  scheduleForm.kind === 'daily' ? h('label', { className: 'dsh-sync-label' }, '时间（HH:MM）', h('input', { className: 'dsh-sync-input', value: scheduleForm.time, placeholder: '09:00', onChange: (e) => setScheduleForm(Object.assign({}, scheduleForm, { time: e.target.value })) })) : null,
+                  scheduleForm.kind === 'every' ? h('label', { className: 'dsh-sync-label' }, '间隔（秒，≥10）', h('input', { className: 'dsh-sync-input', type: 'number', min: 10, value: scheduleForm.everySeconds, onChange: (e) => setScheduleForm(Object.assign({}, scheduleForm, { everySeconds: e.target.value })) })) : null,
+                  scheduleForm.kind === 'after' ? h('label', { className: 'dsh-sync-label' }, '延迟（秒）', h('input', { className: 'dsh-sync-input', type: 'number', min: 1, value: scheduleForm.afterSeconds, onChange: (e) => setScheduleForm(Object.assign({}, scheduleForm, { afterSeconds: e.target.value })) })) : null
+                ),
+                h('div', { className: 'dsh-sync-form-row' },
+                  h('label', { className: 'dsh-sync-label' }, '标题', h('input', { className: 'dsh-sync-input', value: scheduleForm.title, maxLength: 120, placeholder: '例如：每日巡检', onChange: (e) => setScheduleForm(Object.assign({}, scheduleForm, { title: e.target.value })) }))
+                ),
+                h('label', { className: 'dsh-sync-label' }, '执行内容', h('textarea', { className: 'dsh-sync-textarea', value: scheduleForm.prompt, placeholder: '到点后在该文件夹新建会话并执行这段内容。', onChange: (e) => setScheduleForm(Object.assign({}, scheduleForm, { prompt: e.target.value })) })),
+                h('div', { className: 'dsh-sync-form-actions' },
+                  h('button', { type: 'button', className: 'dsh-sync-btn ghost small', onClick: () => setScheduleForm((v) => Object.assign({}, v, { open: false })) }, '取消'),
+                  h('button', { type: 'button', className: 'dsh-sync-btn primary small', disabled: busy === 'create_schedule', onClick: submitSchedule }, busy === 'create_schedule' ? '创建中…' : '创建并同步')
+                )
+              ) : null,
+              h('div', { className: 'dsh-sync-resource-list', style: { width: '100%', flex: 1 } },
+                schedules.length === 0 ? h('div', { className: 'dsh-sync-empty' }, '还没有定时任务。点击「＋ 新建定时任务」会在目标主机的对应文件夹里创建真实 DSH 定时任务，另一端立即出现镜像。') : null,
+                schedules.map((item) => h('div', { key: item.key, className: 'dsh-sync-schedule' },
+                  h('div', { className: 'dsh-sync-schedule-top' },
+                    h('span', { className: 'dsh-sync-dot ' + (item.status === 'active' ? 'ok' : item.status === 'paused' ? 'warn' : '') }),
+                    h('span', { className: 'dsh-sync-schedule-title' }, item.title || '未命名定时任务'),
+                    h('span', { className: 'dsh-sync-badge host' }, '执行于 ' + (item.hostLabel || item.hostId)),
+                    h('span', { className: 'dsh-sync-badge ' + (item.status === 'active' ? 'shared' : 'warn') }, item.status === 'active' ? '运行中' : item.status === 'paused' ? '已暂停' : '已结束')
+                  ),
+                  h('div', { className: 'dsh-sync-item-meta' }, h('span', null, item.timingLabel || item.kind), item.adaptation && item.adaptation.targetLabel ? h('span', { className: 'dsh-sync-badge' }, item.adaptation.targetLabel) : null, item.adaptation && item.adaptation.warning ? h('span', { className: 'dsh-sync-badge warn', title: item.adaptation.warning }, '跨系统兼容提示') : null, item.scheduledAt ? h('span', null, '下次 ' + formatTime(Date.parse(item.scheduledAt))) : null, item.executionActive ? h('span', { className: 'dsh-sync-badge warn' }, '正在投递') : null, item.lastDelivery ? h('span', null, '上次投递 ' + formatTime(Date.parse(item.lastDelivery.deliveredAt))) : null),
+                  item.adaptation && item.adaptation.warning ? h('div', { style: { fontSize: 11, color: 'var(--dsw-alias-state-warn-primary)' } }, '⚠ ' + item.adaptation.warning) : null,
+                  h('div', { className: 'dsh-sync-schedule-prompt' }, item.prompt || ''),
+                  h('div', { className: 'dsh-sync-schedule-actions' },
+                    h('button', { type: 'button', className: 'dsh-sync-btn small', disabled: Boolean(busy), onClick: () => scheduleOp(item, 'run') }, '立即运行'),
+                    item.status === 'active' ? h('button', { type: 'button', className: 'dsh-sync-btn small', disabled: Boolean(busy), onClick: () => scheduleOp(item, 'pause') }, '暂停') : null,
+                    item.status === 'paused' ? h('button', { type: 'button', className: 'dsh-sync-btn small', disabled: Boolean(busy), onClick: () => scheduleOp(item, 'resume') }, '恢复') : null,
+                    h('button', { type: 'button', className: 'dsh-sync-btn small danger', disabled: Boolean(busy), onClick: () => scheduleOp(item, 'delete') }, '删除'),
+                    h('span', { className: 'dsh-sync-badge' }, '仅由 ' + (item.hostLabel || item.hostId) + ' 执行 · 对端只读')
+                  )
+                ))
+              )
+            );
+      const detail = h('section', { className: 'dsh-sync-resources' }, resourceContent);
+
+      return h('div', { className: 'dsh-sync-overlay', role: 'presentation', onMouseDown: (e) => { if (e.target === e.currentTarget) bus.setOpen(false); } },
+        h('section', {
+          className: 'dsh-sync-panel',
+          role: 'dialog',
+          'aria-modal': 'true',
+          'aria-label': 'DSH 多节点同步中心',
+          tabIndex: -1,
+          ref: panelRef,
+          onKeyDown: (e) => {
+            if (e.key !== 'Tab') return;
+            const panel = panelRef.current;
+            if (!panel) return;
+            const focusables = [...panel.querySelectorAll('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])')]
+              .filter((el) => !el.disabled && el.offsetParent !== null);
+            if (focusables.length === 0) return;
+            const first = focusables[0];
+            const last = focusables[focusables.length - 1];
+            if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+            else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+          },
+          style: { position: 'relative' },
+        },
+          header,
+          banners,
+          h('div', { className: 'dsh-sync-body' },
+            loading && !snap ? h('div', { className: 'dsh-sync-loading' }, h('span', { className: 'dsh-sync-spinner' }), '正在连接同步中心…')
+              : h('div', { className: 'dsh-sync-main' }, detail)
+          ),
+          notice ? h('div', { className: 'dsh-sync-notice ' + (notice.tone || ''), role: 'status', 'aria-live': 'polite' }, h('span', null, notice.tone === 'error' ? '⚠' : notice.tone === 'success' ? '✓' : 'ℹ'), h('span', null, notice.message)) : null
+        )
+      );
+    }
+
+    let pluginCtx = null;
+    const lastAppliedRunning = new Map();
+    let applyingNativeRunning = false;
+    let folderObserver = null;
+    let decorateRaf = 0;
+
+    function getNativeSessionObj(sessionsSvc, sessionId) {
+      if (!sessionsSvc || !sessionId) return null;
+      try {
+        if (sessionsSvc.sessions && typeof sessionsSvc.sessions.get === 'function') {
+          const obj = sessionsSvc.sessions.get(sessionId);
+          if (obj) return obj;
+        }
+      } catch (_) { /* ignore */ }
+      try {
+        if (typeof sessionsSvc.resolve === 'function') {
+          const obj = sessionsSvc.resolve(sessionId);
+          if (obj) return obj;
+        }
+      } catch (_) { /* ignore */ }
+      return null;
+    }
+
+    function getSessionStatusSvc(ctx) {
+      if (!ctx) return null;
+      try {
+        if (ctx.get) {
+          const svc = ctx.get('uiSession.sessionStatus');
+          if (svc) return svc;
+        }
+      } catch (_) { /* ignore */ }
+      try {
+        if (ctx.uiSession && ctx.uiSession.sessionStatus) return ctx.uiSession.sessionStatus;
+      } catch (_) { /* ignore */ }
+      return null;
+    }
+
+    function applyRunningToNative(sessionsSvc, statusSvc, sessionId, running) {
+      if (!sessionId) return;
+      if (sessionsSvc) {
+        if (typeof sessionsSvc.handleSessionStatus === 'function') {
+          try { sessionsSvc.handleSessionStatus(sessionId, running); } catch (_) { /* fallback below */ }
+        } else {
+          const obj = getNativeSessionObj(sessionsSvc, sessionId);
+          if (obj && typeof obj.handleRunning === 'function') {
+            try { obj.handleRunning(running); } catch (_) { /* ignore */ }
+          }
+          try {
+            if (sessionsSvc.list && typeof sessionsSvc.list.apply === 'function') {
+              sessionsSvc.list.apply({ type: 'status', sessionId, running });
+            }
+          } catch (_) { /* ignore */ }
+        }
+      }
+      if (statusSvc && typeof statusSvc.observeRunning === 'function') {
+        try { statusSvc.observeRunning(sessionId, running); } catch (_) { /* ignore */ }
+      }
+    }
+
+    function syncNativeRunningState(ctx, storeView) {
+      if (!ctx || !storeView || !storeView.snap || applyingNativeRunning) return;
+      const sessionsSvc = ctx.get && ctx.get('sessions');
+      if (!sessionsSvc) return;
+      const statusSvc = getSessionStatusSvc(ctx);
+      const listSnap = sessionsSvc.list && typeof sessionsSvc.list.getSnapshot === 'function' ? sessionsSvc.list.getSnapshot() : null;
+      const statusSnap = statusSvc && typeof statusSvc.getSnapshot === 'function' ? statusSvc.getSnapshot() : null;
+      const localId = storeView.snap.local && storeView.snap.local.instanceId;
+      applyingNativeRunning = true;
+      try {
+        const seenRemote = new Set();
+        const byId = storeView.sessionsById || {};
+        for (const id of Object.keys(byId)) {
+          const rs = byId[id];
+          if (!rs || !rs.hostId || rs.hostId === localId) continue;
+          seenRemote.add(id);
+          const nodeOnline = isNodeOnline(storeView.snap, rs.hostId);
+          const running = Boolean(nodeOnline && (rs.running || (storeView.streams && storeView.streams[id] && storeView.streams[id].active)));
+          const prev = lastAppliedRunning.get(id) === true;
+          const listRowRunning = listSnap && listSnap.byId && listSnap.byId[id] ? Boolean(listSnap.byId[id].running) : undefined;
+          const sessionObj = getNativeSessionObj(sessionsSvc, id);
+          const objRunning = sessionObj && typeof sessionObj.getSnapshot === 'function' ? Boolean(sessionObj.getSnapshot().running) : undefined;
+          const statusEntry = statusSnap && typeof statusSnap.get === 'function' ? statusSnap.get(id) : undefined;
+          const statusRunning = statusEntry && typeof statusEntry.running === 'boolean' ? statusEntry.running : undefined;
+          const mismatch = (prev !== running)
+            || (listRowRunning !== undefined && listRowRunning !== running)
+            || (objRunning !== undefined && objRunning !== running)
+            || (statusRunning !== undefined && statusRunning !== running);
+          if (!mismatch) continue;
+          applyRunningToNative(sessionsSvc, statusSvc, id, running);
+          if (running) lastAppliedRunning.set(id, true);
+          else lastAppliedRunning.delete(id);
+        }
+        for (const id of [...lastAppliedRunning.keys()]) {
+          if (!seenRemote.has(id)) {
+            applyRunningToNative(sessionsSvc, statusSvc, id, false);
+            lastAppliedRunning.delete(id);
+          }
+        }
+      } finally {
+        applyingNativeRunning = false;
+      }
+    }
+
+    function resolveFolderBadgeInfo(title, titleMap) {
+      const norm = String(title || '').replace(/\s+/g, '').toLowerCase();
+      if (!norm) return null;
+      return (titleMap && titleMap.has(norm)) ? titleMap.get(norm) : null;
+    }
+
+    function setHostBadgeAttr(el, info) {
+      if (!el) return;
+      if (info && info.label) {
+        if (el.getAttribute('data-dsh-sync-badge') !== info.label) el.setAttribute('data-dsh-sync-badge', info.label);
+        const color = info.color || 'blue';
+        if (el.getAttribute('data-dsh-sync-color') !== color) el.setAttribute('data-dsh-sync-color', color);
+        if (info.isLocal) {
+          if (el.getAttribute('data-dsh-sync-local') !== '1') el.setAttribute('data-dsh-sync-local', '1');
+        } else if (el.hasAttribute('data-dsh-sync-local')) {
+          el.removeAttribute('data-dsh-sync-local');
+        }
+        if (info.locked) {
+          if (el.getAttribute('data-dsh-sync-locked') !== '1') el.setAttribute('data-dsh-sync-locked', '1');
+        } else if (el.hasAttribute('data-dsh-sync-locked')) {
+          el.removeAttribute('data-dsh-sync-locked');
+        }
+        if (info.icon) {
+          if (el.getAttribute('data-dsh-sync-icon') !== info.icon) el.setAttribute('data-dsh-sync-icon', info.icon);
+        } else if (el.hasAttribute('data-dsh-sync-icon')) {
+          el.removeAttribute('data-dsh-sync-icon');
+        }
+      } else {
+        if (el.hasAttribute('data-dsh-sync-badge')) el.removeAttribute('data-dsh-sync-badge');
+        if (el.hasAttribute('data-dsh-sync-color')) el.removeAttribute('data-dsh-sync-color');
+        if (el.hasAttribute('data-dsh-sync-local')) el.removeAttribute('data-dsh-sync-local');
+        if (el.hasAttribute('data-dsh-sync-locked')) el.removeAttribute('data-dsh-sync-locked');
+        if (el.hasAttribute('data-dsh-sync-icon')) el.removeAttribute('data-dsh-sync-icon');
+      }
+    }
+
+    function decorateWorkspaceFolders() {
+      if (typeof document === 'undefined') return;
+      const titleMap = new Map();
+      const nodeMap = new Map();
+      const snap = syncStore && syncStore.snap;
+      const localId = (snap && snap.local && snap.local.instanceId) || '';
+      const locked = Boolean(snap && snap.status && snap.status.lockWorkspaceFolders);
+      const nodes = (snap && Array.isArray(snap.nodes)) ? snap.nodes : ((snap && snap.status && Array.isArray(snap.status.nodes)) ? snap.status.nodes : []);
+      for (const n of nodes) {
+        if (n && n.instanceId) nodeMap.set(n.instanceId, n);
+      }
+      if (snap && Array.isArray(snap.folders)) {
+        for (const f of snap.folders) {
+          if (!f || !f.title) continue;
+          const key = String(f.title).replace(/\s+/g, '').toLowerCase();
+          const ownerNode = nodeMap.get(f.hostId);
+          const isLocal = Boolean(localId && f.hostId === localId);
+          const baseLabel = f.badgeLabel || (ownerNode && ownerNode.badgeLabel) || f.hostLabel || (ownerNode && ownerNode.displayName) || f.hostId || '';
+          if (!baseLabel) continue;
+          const color = f.badgeColor || (ownerNode && ownerNode.badgeColor) || (ownerNode && ownerNode.role === 'hub' ? 'blue' : 'teal');
+          titleMap.set(key, {
+            label: baseLabel + (isLocal ? '·本机' : ''),
+            color,
+            icon: (ownerNode && ownerNode.role === 'hub') || f.hostId === 'server' ? 'cloud' : 'desktop',
+            isLocal,
+            locked,
+          });
+        }
+      }
+      // 1) Left sidebar workspace folder rows
+      const sidebarNodes = document.querySelectorAll('[class*="projectText"]');
+      for (const el of sidebarNodes) {
+        if (!el || !el.parentElement) continue;
+        if (!el.parentElement.querySelector('[class*="folder"]')) {
+          setHostBadgeAttr(el, null);
+          continue;
+        }
+        setHostBadgeAttr(el, resolveFolderBadgeInfo((el.textContent || '').trim(), titleMap));
+      }
+      // 2) Hero workspace selector button label
+      const chipLabels = document.querySelectorAll('button[aria-haspopup="menu"] [class*="workspaceLabel"]');
+      for (const el of chipLabels) {
+        setHostBadgeAttr(el, resolveFolderBadgeInfo((el.textContent || '').trim(), titleMap));
+      }
+      // 3) Workspace dropdown menu items
+      const menuItems = document.querySelectorAll('[role="menu"] [role="menuitem"], [role="menu"] [role="menuitemradio"], [role="listbox"] [role="option"]');
+      for (const item of menuItems) {
+        const spans = item.querySelectorAll('span');
+        let matched = null;
+        let matchedInfo = null;
+        for (const sp of spans) {
+          if (!sp || sp.querySelector('svg')) continue;
+          const text = (sp.textContent || '').trim();
+          if (!text) continue;
+          const info = resolveFolderBadgeInfo(text, titleMap);
+          if (info) {
+            matched = sp;
+            matchedInfo = info;
+          }
+        }
+        for (const sp of spans) {
+          if (sp === matched) setHostBadgeAttr(sp, matchedInfo);
+          else if (sp.hasAttribute('data-dsh-sync-badge')) setHostBadgeAttr(sp, null);
+        }
+      }
+    }
+
+    function scheduleDecorateFolders() {
+      if (typeof document === 'undefined' || decorateRaf) return;
+      decorateRaf = setTimeout(() => {
+        decorateRaf = 0;
+        decorateWorkspaceFolders();
+      }, 250);
+    }
+
+    function clearFolderDecorations() {
+      if (decorateRaf) {
+        try { clearTimeout(decorateRaf); } catch (_) { /* ignore */ }
+      }
+      decorateRaf = 0;
+      if (typeof document === 'undefined') return;
+      const nodes = document.querySelectorAll('[data-dsh-sync-badge]');
+      for (const el of nodes) setHostBadgeAttr(el, null);
+    }
+
+    function RemoteStatusDock(props) {
+      const store = useSyncStore();
+      const [mode, setMode] = useState(readViewMode);
+      const framesRef = useRef(null);
+      const sessionId = props.sessionId || (props.session && props.session.sessionId) || '';
+      const info = resolveProxyForSession(pluginCtx, sessionId, store);
+      const rs = info && info.remoteSession;
+      const proxy = info && info.proxy;
+      const stream = sessionId ? store.streams[sessionId] : null;
+      const frameCount = sessionId ? (store.frameCounts[sessionId] || 0) : 0;
+      const localId = store.snap && store.snap.local && store.snap.local.instanceId;
+      const isBlank = Boolean(props.session && props.session.blank);
+      const isBlankProxy = Boolean(isBlank && proxy);
+      const isRemote = Boolean(!isBlank && rs && store.snap && rs.hostId !== localId);
+      const blocks = stream ? streamBlocks(stream) : [];
+      const targetHostId = (rs && rs.hostId) || (proxy && proxy.hostId) || '';
+      const online = isNodeOnline(store.snap, targetHostId);
+      const running = Boolean(online && ((rs && rs.running) || (stream && stream.active)));
+      const wasRunningOffline = Boolean(!online && rs && (rs.offlineInterrupted || rs.running));
+
+      useEffect(() => {
+        if (!isRemote || !sessionId || !pluginCtx) return;
+        syncNativeRunningState(pluginCtx, syncStore.getView());
+        try {
+          const sessionsSvc = pluginCtx.get && pluginCtx.get('sessions');
+          const statusSvc = getSessionStatusSvc(pluginCtx);
+          applyRunningToNative(sessionsSvc, statusSvc, sessionId, running);
+        } catch (_) { /* ignore */ }
+      }, [isRemote, sessionId, running, online]);
+
+      useEffect(() => {
+        if (mode === 'frames' && framesRef.current) {
+          framesRef.current.scrollTop = framesRef.current.scrollHeight;
+        }
+      }, [mode, stream, frameCount]);
+
+      if (!isRemote && !isBlankProxy) return null;
+
+      const switchToLocalWorkspace = () => {
+        try {
+          const uiWs = pluginCtx && pluginCtx.get && pluginCtx.get('uiWorkspace');
+          const wsSvc = pluginCtx && pluginCtx.get && pluginCtx.get('workspaces');
+          const wsSnap = wsSvc && wsSvc.list && wsSvc.list.getSnapshot ? wsSvc.list.getSnapshot() : null;
+          if (!uiWs || !wsSnap || !Array.isArray(wsSnap.items)) return;
+          const nativeWs = wsSnap.items.find((ws) => !store.proxyByWsId[ws.workspaceId] && !store.proxyByPath[normPathKey(ws.path)]);
+          if (nativeWs && typeof uiWs.openWorkspace === 'function') {
+            void uiWs.openWorkspace(nativeWs.workspaceId);
+          }
+        } catch (_) { /* ignore */ }
+      };
+
+      // New blank session inside a remote proxy folder: show target host + 1-click switch back to local host
+      const localName = (store.snap && store.snap.local && store.snap.local.displayName) || '本机';
+      if (isBlankProxy) {
+        return h('div', { className: 'dsh-sync-native-dock' },
+          h('div', { className: 'dsh-sync-dock-bar' },
+            h('span', { className: 'dsh-sync-dot ' + (online ? 'ok' : 'err') }),
+            h('span', { className: 'dsh-sync-badge host' }, '将在 ' + (proxy.hostLabel || proxy.hostId) + ' · ' + (proxy.title || '') + ' 执行'),
+            !online ? h('span', { className: 'dsh-sync-badge warn' }, '对端离线') : null,
+            h('span', { className: 'dsh-sync-dock-preview' }, !online ? ('对端已离线 · 发送消息将自动在「' + localName + '」执行') : '保留完整原生功能（模型 · 权限 · 图片 · 任意文件 · / 指令）'),
+            h('button', { type: 'button', className: 'dsh-sync-btn small', onClick: switchToLocalWorkspace }, '切回' + localName)
+          )
+        );
+      }
+
+      const hostLabel = rs.hostLabel || (proxy && proxy.hostLabel) || rs.hostId;
+      const toolBlocks = blocks.filter((b) => b.type === 'tool-call');
+      const lastTool = toolBlocks.length > 0 ? toolBlocks[toolBlocks.length - 1] : null;
+      const textSum = blocks.filter((b) => b.type === 'text').map((b) => b.text || '').join('');
+      const charCount = textSum.length;
+      const preview = !online
+        ? (wasRunningOffline ? ('对端已离线（断连前仍在运行）· 发送消息将切换至「' + localName + '」继续执行') : ('对端已离线 · 发送消息将自动切换至「' + localName + '」继续执行'))
+        : running
+          ? (lastTool ? ('执行中 · 正在调用工具 ' + (lastTool.name || '')) : (textSum ? textSum.replace(/\s+/g, ' ').slice(-80) : '正在执行中，等待模型/工具返回…'))
+          : (rs.preview ? ('已完成 · ' + rs.preview.slice(0, 72)) : '已完成 · 已同步至上方对话');
+
+      const switchMode = (next) => { setMode(next); writeViewMode(next); };
+
+      return h('div', { className: 'dsh-sync-native-dock' },
+        h('div', { className: 'dsh-sync-dock-bar' },
+          running ? h('span', { className: 'dsh-sync-spinner', style: { width: 12, height: 12, borderWidth: 1.8 } }) : h('span', { className: 'dsh-sync-dot ' + (online ? 'ok' : 'err') }),
+          h('span', { className: 'dsh-sync-badge host' }, '运行于 ' + hostLabel),
+          running ? h('span', { className: 'dsh-sync-badge shared' }, (stream && stream.step ? ('Step ' + stream.step + ' · ') : '') + frameCount + ' 帧' + (charCount ? (' · ' + charCount + ' 字') : '')) : null,
+          !online ? h('span', { className: 'dsh-sync-badge warn' }, '对端离线') : null,
+          h('span', { className: 'dsh-sync-dock-preview', title: preview }, preview),
+          h('div', { className: 'dsh-sync-seg', role: 'group', 'aria-label': '显示模式' },
+            h('button', { type: 'button', className: mode === 'compact' ? 'active' : '', onClick: () => switchMode('compact') }, '简略'),
+            h('button', { type: 'button', className: mode === 'frames' ? 'active' : '', onClick: () => switchMode('frames') }, '按帧')
+          )
+        ),
+        mode === 'frames' && (running || blocks.length > 0) ? h('div', { className: 'dsh-sync-dock-frames', ref: framesRef },
+          blocks.length === 0
+            ? h('div', { style: { color: 'var(--dsw-alias-label-secondary)', fontSize: '11.5px' } }, running ? '正在等待对端首帧输出…' : '当前无活跃帧，完整记录已同步至上方对话。')
+            : blocks.map((b, i) => {
+                if (b.type === 'reasoning') {
+                  return h('details', { key: i, className: 'dsh-sync-reasoning', open: i === blocks.length - 1 && running },
+                    h('summary', null, '思考过程（' + (b.text || '').length + ' 字）'),
+                    h('div', null, b.text || '')
+                  );
+                }
+                if (b.type === 'tool-call') {
+                  return h('div', { key: i }, h(BlockView, { block: b }));
+                }
+                if (b.type === 'text') {
+                  return h('div', { key: i, className: 'dsh-sync-dock-text' }, b.text || '', running && i === blocks.length - 1 ? h('span', { className: 'dsh-sync-stream-caret' }) : null);
+                }
+                return null;
+              }),
+          running && blocks.length > 0 && blocks[blocks.length - 1].type !== 'text' ? h('span', { className: 'dsh-sync-stream-caret' }) : null
+        ) : null
+      );
+    }
+
+    function RemoteHeaderBadge(props) {
+      const store = useSyncStore();
+      const sessionId = props.sessionId || (props.session && props.session.sessionId) || '';
+      const info = resolveProxyForSession(pluginCtx, sessionId, store);
+      const rs = info && info.remoteSession;
+      if (!rs || !store.snap) return null;
+      const localId = store.snap.local && store.snap.local.instanceId;
+      if (rs.hostId === localId) {
+        if (!rs.takenOverFrom) return null;
+        const localName = (store.snap.local && store.snap.local.displayName) || '本机';
+        const fromLabel = rs.takenOverFromLabel || rs.takenOverFrom;
+        return h('button', {
+          type: 'button',
+          className: 'dsh-sync-hdr-badge',
+          title: '原运行于 ' + fromLabel + '（离线），已切换至本机继续执行',
+          onClick: () => bus.setOpen(true),
+        }, h('span', { className: 'dsh-sync-dot ok' }), h('span', null, '已接管 · ' + localName));
+      }
+      const online = isNodeOnline(store.snap, rs.hostId);
+      const running = Boolean(online && (rs.running || (store.streams[sessionId] && store.streams[sessionId].active)));
+      const hostLabel = rs.hostLabel || rs.hostId;
+      const badgeText = !online ? ('已离线 · ' + hostLabel) : (running ? ('实时运行 · ' + hostLabel) : ('运行于 ' + hostLabel));
+      return h('button', {
+        type: 'button',
+        className: 'dsh-sync-hdr-badge',
+        title: !online ? ('对端主机 ' + hostLabel + ' 已离线，点击打开同步中心') : ('此会话运行于 ' + hostLabel + '，点击打开同步中心'),
+        onClick: () => bus.setOpen(true),
+      }, h('span', { className: 'dsh-sync-dot ' + (!online ? 'err' : (running ? 'ok pulse' : 'ok')) }), h('span', null, badgeText));
+    }
+
+    return {
+      inject: ['slots', 'uiWorkspace'],
+      apply(ctx) {
+        pluginCtx = ctx;
+        ensureStyle();
+        syncStore.start();
+        let unsubList = null;
+        try {
+          const sessionsSvc = ctx.get && ctx.get('sessions');
+          if (sessionsSvc && sessionsSvc.list && typeof sessionsSvc.list.subscribe === 'function') {
+            unsubList = sessionsSvc.list.subscribe(() => {
+              if (!applyingNativeRunning) syncNativeRunningState(ctx, syncStore.getView());
+            });
+          }
+        } catch (_) { /* ignore */ }
+        if (typeof document !== 'undefined' && document.body && typeof MutationObserver === 'function') {
+          if (folderObserver) { try { folderObserver.disconnect(); } catch (_) { /* ignore */ } }
+          folderObserver = new MutationObserver(() => scheduleDecorateFolders());
+          folderObserver.observe(document.body, { childList: true, subtree: true });
+          scheduleDecorateFolders();
+        }
+        if (ctx.effect) {
+          ctx.effect(() => () => {
+            if (typeof unsubList === 'function') { try { unsubList(); } catch (_) { /* ignore */ } unsubList = null; }
+            if (folderObserver) { try { folderObserver.disconnect(); } catch (_) { /* ignore */ } folderObserver = null; }
+            clearFolderDecorations();
+            syncStore.dispose();
+            removeStyle();
+          }, 'dsh-sync-center: store');
+        }
+        bus.openSession = (sessionId) => {
+          const api = ctx.uiWorkspace;
+          if (!api || typeof api.openSession !== 'function') throw new Error('原生会话视图不可用');
+          api.openSession(sessionId);
+        };
+        ctx.slots.inject('sidebar.footer.action', () => ctx.slots.register({
+          name: 'sidebar.footer.action',
+          id: 'dsh-sync-center-trigger',
+          order: 20,
+          label: '同步中心',
+        }, Trigger));
+        ctx.slots.inject('shell.overlay', () => ctx.slots.register({
+          name: 'shell.overlay',
+          id: 'dsh-sync-center-overlay',
+          order: 30,
+        }, Overlay));
+        try {
+          ctx.slots.inject('settings.section', () => ctx.slots.register({
+            name: 'settings.section',
+            id: 'dsh-sync-center',
+            order: 60,
+            label: '同步中心',
+          }, SettingsSectionView));
+        } catch (_) {
+          // Optional settings slot on minimal DSH shells.
+        }
+        try {
+          ctx.slots.inject('settings.section.icon', () => ctx.slots.register({
+            name: 'settings.section.icon',
+            id: 'dsh-sync-center',
+            order: 1,
+          }, (iconProps) => ICON_SVG(iconProps && iconProps.size ? iconProps.size : 16)));
+        } catch (_) {
+          // Fallback glyph on shells without settings.section.icon.
+        }
+        // Keep the 100% native DSH composer (model, permissions, +, images, files, /, @).
+        // Routing to the owning host happens transparently inside host sessionController.prompt!
+        ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({
+          name: 'conversation.input.dock',
+          id: 'dsh-sync-remote-status',
+          order: 10,
+        }, RemoteStatusDock));
+        ctx.slots.inject('conversation.session.header.actions', () => ctx.slots.register({
+          name: 'conversation.session.header.actions',
+          id: 'dsh-sync-remote-badge',
+          order: 5,
+        }, RemoteHeaderBadge));
+      },
+    };
+  },
+});

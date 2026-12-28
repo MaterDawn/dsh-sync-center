@@ -1,0 +1,7 @@
+# dsh-sync-center bundle patch.
+# Instance identity, peer origin and folders are read from
+# $DSH_HOME/dsh-sync/config.json (auto-created per host), so the same bundle
+# works unchanged on Windows and Linux. Optional config below overrides it.
+- insert:
+    - id: dsh-sync-center
+      name: dsh-sync-center

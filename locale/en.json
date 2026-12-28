@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "DSH Sync Center",
+    "description": "Multi-node Hub-and-Spoke real-time sync for DeepSeek Harness: one public coordinator Hub with N child Nodes, syncing sessions, live frame-by-frame transcripts, workspace folders, memory, skills, plugins, models and schedules. Configure role, identity, badge color, Hub URL and shared Token directly in Plugin Settings or Sync Center.",
+    "detail": "docs/DETAIL.en.md"
+  }
+}
