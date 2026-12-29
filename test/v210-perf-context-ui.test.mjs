@@ -207,7 +207,7 @@ try {
     await new Promise((r) => server.close(r));
   }
 
-  // 8. resolveNodeBadgeLabels: single PC -> PC, multiple PCs -> PC1/PC2, legacy 电脑 normalized, custom preserved
+  // 8. resolveNodeBadgeLabels: single PC -> PC, multiple PCs -> PC1/PC2, explicit 电脑 & custom preserved
   const singlePc = resolveNodeBadgeLabels([
     { instanceId: 'server', role: 'hub', badgeLabel: '云端', displayName: 'Linux 服务器' },
     { instanceId: 'pc', role: 'node', badgeLabel: 'PC', displayName: 'Windows 本机' },
@@ -217,7 +217,7 @@ try {
 
   const multiPc = resolveNodeBadgeLabels([
     { instanceId: 'server', role: 'hub', badgeLabel: '云端', displayName: 'Linux 服务器' },
-    { instanceId: 'office-pc', role: 'node', badgeLabel: '电脑', displayName: '办公室主机' },
+    { instanceId: 'office-pc', role: 'node', badgeLabel: 'pc', displayName: '办公室主机' },
     { instanceId: 'home-pc', role: 'node', badgeLabel: 'PC', displayName: '家里主机' },
     { instanceId: 'macbook', role: 'node', badgeLabel: '家里Mac', displayName: 'MacBook' },
   ]);
@@ -226,26 +226,45 @@ try {
   assert.equal(multiPc.get('office-pc'), 'PC2');
   assert.equal(multiPc.get('macbook'), '家里Mac');
 
-  const legacySingle = resolveNodeBadgeLabels([
-    { instanceId: 'pc', role: 'node', badgeLabel: '电脑', displayName: 'Windows 本机' },
+  const explicitCn = resolveNodeBadgeLabels([
+    { instanceId: 'pc', role: 'node', badgeLabel: '电脑', displayName: '电脑' },
   ]);
-  assert.equal(legacySingle.get('pc'), 'PC');
+  assert.equal(explicitCn.get('pc'), '电脑', 'explicit custom label 电脑 must be preserved verbatim');
 
-  // 9. save_config updates local folder metadata, migrates instanceId cleanly, and remove_node cleans offline peers
+  // 9. save_config updates local folder metadata without dropping socket when connection params unchanged
   const cfgCenter = makeCenter(homeA, { instanceId: 'server', role: 'hub', displayName: 'Linux 服务器' });
   cfgCenter.folders.set('server:ws1', { key: 'server:ws1', hostId: 'server', workspaceId: 'ws1', title: '服务器任务', badgeLabel: '云端', badgeColor: 'blue', hostLabel: 'Linux 服务器' });
   cfgCenter.sessions.set('sess-m1', { id: 'sess-m1', hostId: 'server', folderKey: 'server:ws1', hostLabel: 'Linux 服务器' });
-  await cfgCenter.executeUiAction({ action: 'save_config', role: 'hub', badgeLabel: '主控云', displayName: '主服务器', hubOrigin: 'http://example.invalid/dsh' });
-  assert.equal(cfgCenter.hubOrigin, '', 'hub must not keep hubOrigin');
+  let terminated = false;
+  const pushedFrames = [];
+  const mockSock = { readyState: 1, send: (p) => pushedFrames.push(JSON.parse(p)), terminate: () => { terminated = true; } };
+  cfgCenter.outbound = mockSock;
+  cfgCenter.sockets.add(mockSock);
+  const metaSave = await cfgCenter.executeUiAction({ action: 'save_config', role: 'hub', badgeLabel: '主控云', displayName: '主服务器', hubOrigin: '' });
+  assert.equal(metaSave.reconnected, false, 'metadata-only save must not reconnect');
+  assert.equal(terminated, false, 'outbound socket must stay open on metadata-only save');
+  assert.ok(pushedFrames.some((f) => f.type === 'hello' && f.badgeLabel === '主控云'), 'must push live hello refresh');
+  assert.ok(pushedFrames.some((f) => f.type === 'workspace.upsert' && f.folder.badgeLabel === '主控云'), 'must push live folder refresh');
   assert.equal(cfgCenter.folders.get('server:ws1').badgeLabel, '主控云');
   assert.equal(cfgCenter.folders.get('server:ws1').hostLabel, '主服务器');
   assert.equal(cfgCenter.folders.size, 1);
 
-  await cfgCenter.executeUiAction({ action: 'save_config', instanceId: 'hub-main' });
+  const idSave = await cfgCenter.executeUiAction({ action: 'save_config', instanceId: 'hub-main' });
+  assert.equal(idSave.reconnected, true, 'instanceId change must reconnect');
+  assert.equal(terminated, true, 'outbound socket must reconnect on instanceId change');
   assert.equal(cfgCenter.folders.has('server:ws1'), false, 'old folder key must be removed after instanceId migration');
   assert.equal(cfgCenter.folders.get('hub-main:ws1').hostId, 'hub-main');
   assert.equal(cfgCenter.sessions.get('sess-m1').hostId, 'hub-main');
   assert.equal(cfgCenter.sessions.get('sess-m1').folderKey, 'hub-main:ws1');
+
+  // Verify handleHello metadata refresh preserves connectedSince and updates remote folder labels
+  const remoteSock = { readyState: 1, send: () => {}, ping: () => {} };
+  cfgCenter.nodes.set('peer-x', { instanceId: 'peer-x', online: true, ws: remoteSock, connectedSince: 123456, lastConnectedAt: 123456, displayName: 'Old', badgeLabel: 'PC', badgeColor: 'teal' });
+  cfgCenter.folders.set('peer-x:w9', { key: 'peer-x:w9', hostId: 'peer-x', workspaceId: 'w9', title: 'W9', hostLabel: 'Old', badgeLabel: 'PC', badgeColor: 'teal' });
+  cfgCenter.handleHello(remoteSock, { protocol: 1, instanceId: 'peer-x', displayName: '电脑', badgeLabel: '电脑', badgeColor: 'purple', role: 'node' });
+  assert.equal(cfgCenter.nodes.get('peer-x').connectedSince, 123456, 'metadata hello must preserve connectedSince');
+  assert.equal(cfgCenter.folders.get('peer-x:w9').badgeLabel, '电脑', 'metadata hello must update remote folder badgeLabel');
+  assert.equal(cfgCenter.folders.get('peer-x:w9').badgeColor, 'purple', 'metadata hello must update remote folder badgeColor');
 
   cfgCenter.nodes.set('ghost', { instanceId: 'ghost', online: false });
   cfgCenter.folders.set('ghost:ws9', { key: 'ghost:ws9', hostId: 'ghost', workspaceId: 'ws9', title: 'Ghost' });

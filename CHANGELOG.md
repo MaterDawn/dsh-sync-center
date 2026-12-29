@@ -2,6 +2,13 @@
 
 All notable changes to `dsh-sync-center` will be documented in this file.
 
+## [2.1.3] - 2026-12-29
+
+### Changed
+- **Unified `节点名称` field**: merged `显示名称` and `文件夹角标文案` into a single `节点名称` input with live pill preview so host names, status bars, node cards, and sidebar folder badges always stay in sync.
+- **Respect explicit custom labels**: stopped forcing explicit `'电脑'` labels back to `'PC'`; automatic `PC` / `PC1` / `PC2` numbering now applies strictly to nodes using `PC` (case-insensitive) or empty default labels.
+- **Zero-disconnect metadata saves**: `save_config` only restarts tunnels/sockets when connection parameters (`role`, `instanceId`, `connectionMode`, `hubOrigin`, `tunnel`, or `token`) actually change. Renaming a node or changing its color pushes live `hello` and `workspace.upsert` frames over the existing open WebSocket without dropping the link.
+
 ## [2.1.2] - 2026-12-29
 
 ### Fixed

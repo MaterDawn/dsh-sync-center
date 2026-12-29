@@ -979,8 +979,7 @@ window.__ModuleLoader__.load({
           const nextForm = {
             role: cfg.role === 'hub' ? 'hub' : 'node',
             instanceId: cfg.instanceId || '',
-            displayName: cfg.displayName || '',
-            badgeLabel: cfg.badgeLabel || '',
+            nodeName: cfg.badgeLabel || cfg.displayName || cfg.instanceId || '',
             badgeColor: cfg.badgeColor || (cfg.role === 'hub' ? 'blue' : 'teal'),
             connectionMode: cfg.connectionMode === 'ssh-tunnel' ? 'ssh-tunnel' : 'direct',
             hubOrigin: cfg.hubOrigin || '',
@@ -997,9 +996,7 @@ window.__ModuleLoader__.load({
           };
           roleDraftsRef.current = {};
           roleDraftsRef.current[nextForm.role] = {
-            instanceId: nextForm.instanceId,
-            displayName: nextForm.displayName,
-            badgeLabel: nextForm.badgeLabel,
+            nodeName: nextForm.nodeName,
             badgeColor: nextForm.badgeColor,
             connectionMode: nextForm.connectionMode,
             hubOrigin: nextForm.hubOrigin,
@@ -1034,8 +1031,7 @@ window.__ModuleLoader__.load({
       const handleRoleChange = (nextRole) => {
         if (!form || nextRole === form.role) return;
         roleDraftsRef.current[form.role] = {
-          displayName: form.displayName,
-          badgeLabel: form.badgeLabel,
+          nodeName: form.nodeName,
           badgeColor: form.badgeColor,
           connectionMode: form.connectionMode,
           hubOrigin: form.hubOrigin,
@@ -1051,8 +1047,7 @@ window.__ModuleLoader__.load({
         if (nextRole === 'node') {
           setForm((prev) => (prev ? Object.assign({}, prev, {
             role: 'node',
-            displayName: (savedForm && savedForm.role === 'node' && savedForm.displayName) ? savedForm.displayName : 'PC 节点',
-            badgeLabel: 'PC',
+            nodeName: (savedForm && savedForm.role === 'node' && savedForm.nodeName) ? savedForm.nodeName : 'PC',
             badgeColor: 'teal',
             connectionMode: 'direct',
             hubOrigin: prev.hubOrigin || '',
@@ -1060,8 +1055,7 @@ window.__ModuleLoader__.load({
         } else {
           setForm((prev) => (prev ? Object.assign({}, prev, {
             role: 'hub',
-            displayName: (savedForm && savedForm.role === 'hub' && savedForm.displayName) ? savedForm.displayName : 'Linux 服务器',
-            badgeLabel: '云端',
+            nodeName: (savedForm && savedForm.role === 'hub' && savedForm.nodeName) ? savedForm.nodeName : '云端',
             badgeColor: 'blue',
             hubOrigin: '',
             publicHubUrl: prev.publicHubUrl || '',
@@ -1070,12 +1064,13 @@ window.__ModuleLoader__.load({
       };
 
       const buildSaveBody = (extra) => {
+        const unifiedName = String(form.nodeName || '').trim() || form.instanceId.trim();
         const base = {
           action: 'save_config',
           role: form.role,
           instanceId: form.instanceId.trim(),
-          displayName: form.displayName.trim(),
-          badgeLabel: form.badgeLabel.trim(),
+          displayName: unifiedName,
+          badgeLabel: unifiedName.slice(0, 12),
           badgeColor: form.badgeColor,
           connectionMode: form.connectionMode,
           hubOrigin: form.role === 'hub' ? '' : form.hubOrigin.trim(),
@@ -1135,7 +1130,7 @@ window.__ModuleLoader__.load({
           setTokenEdited(false);
           setShowToken(false);
           setRevealedToken('');
-          report(okLabel || '配置已保存并热生效（正在重连链路）', 'success');
+          report(okLabel || (res && res.reconnected ? '配置已保存并热生效（正在重连链路）' : '配置已保存并即时生效（连接保持不断开）'), 'success');
           await loadAll();
           try { await syncStore.refreshState(); } catch (_) { /* ignore */ }
           if (onSaved) await onSaved(res);
@@ -1243,8 +1238,7 @@ window.__ModuleLoader__.load({
         tokenEdited && tokenInput.trim().length > 0
         || form.role !== savedForm.role
         || form.instanceId !== savedForm.instanceId
-        || form.displayName !== savedForm.displayName
-        || form.badgeLabel !== savedForm.badgeLabel
+        || form.nodeName !== savedForm.nodeName
         || form.badgeColor !== savedForm.badgeColor
         || form.connectionMode !== savedForm.connectionMode
         || form.hubOrigin !== savedForm.hubOrigin
@@ -1301,22 +1295,6 @@ window.__ModuleLoader__.load({
             h('label', { className: 'dsh-sync-label' }, '节点 ID（唯一标识）',
               h('input', { className: 'dsh-sync-input', value: form.instanceId, placeholder: '例如：hub / pc-home / office-mac', onChange: (e) => patch('instanceId', e.target.value) })
             ),
-            h('label', { className: 'dsh-sync-label' }, '显示名称',
-              h('input', { className: 'dsh-sync-input', value: form.displayName, placeholder: '例如：家里 Windows 主机', onChange: (e) => patch('displayName', e.target.value) })
-            )
-          ),
-          savedForm && form.instanceId.trim() !== savedForm.instanceId
-            ? h('div', { style: { fontSize: 11.5, color: 'var(--dsw-alias-state-warn-primary)', padding: '6px 9px', borderRadius: 8, background: 'color-mix(in srgb,var(--dsw-alias-state-warn-primary) 10%,transparent)', border: '1px solid color-mix(in srgb,var(--dsw-alias-state-warn-primary) 30%,transparent)' } },
-              '⚠ 修改节点 ID 会改变本机身份标识；已有会话的主机建议保持原 ID 不变。'
-            )
-            : null,
-          h('div', { className: 'dsh-sync-id-row2' },
-            h('label', { className: 'dsh-sync-label' }, '文件夹角标文案（实时预览）',
-              h('div', { style: { display: 'flex', gap: 8, alignItems: 'center' } },
-                h('input', { className: 'dsh-sync-input', value: form.badgeLabel, maxLength: 12, placeholder: '例如：PC', onChange: (e) => patch('badgeLabel', e.target.value) }),
-                h('span', { className: 'dsh-sync-color-pill', style: { '--_c': badgeHex(form.badgeColor) } }, NODE_ICON_SVG(form.role === 'hub' ? 'cloud' : 'desktop', 12), (form.badgeLabel || form.displayName || form.instanceId || '节点').slice(0, 8))
-              )
-            ),
             h('label', { className: 'dsh-sync-label' }, '角标颜色',
               h('div', { style: { display: 'flex', gap: 8, alignItems: 'center' } },
                 h('span', { className: 'dsh-sync-swatch', style: { background: badgeHex(form.badgeColor), width: 12, height: 12 } }),
@@ -1324,6 +1302,17 @@ window.__ModuleLoader__.load({
                   BADGE_COLORS.map((c) => h('option', { key: c.id, value: c.id }, c.label + '（' + c.id + '）'))
                 )
               )
+            )
+          ),
+          savedForm && form.instanceId.trim() !== savedForm.instanceId
+            ? h('div', { style: { fontSize: 11.5, color: 'var(--dsw-alias-state-warn-primary)', padding: '6px 9px', borderRadius: 8, background: 'color-mix(in srgb,var(--dsw-alias-state-warn-primary) 10%,transparent)', border: '1px solid color-mix(in srgb,var(--dsw-alias-state-warn-primary) 30%,transparent)' } },
+              '⚠ 修改节点 ID 会改变本机身份标识；已有会话的主机建议保持原 ID 不变。'
+            )
+            : null,
+          h('label', { className: 'dsh-sync-label' }, '节点名称（同时用于主机显示与工作区角标）',
+            h('div', { style: { display: 'flex', gap: 8, alignItems: 'center' } },
+              h('input', { className: 'dsh-sync-input', style: { flex: 1 }, value: form.nodeName, maxLength: 16, placeholder: '例如：PC / 电脑 / 云端 / 家里主机', onChange: (e) => patch('nodeName', e.target.value) }),
+              h('span', { className: 'dsh-sync-color-pill', style: { '--_c': badgeHex(form.badgeColor) } }, NODE_ICON_SVG(form.role === 'hub' ? 'cloud' : 'desktop', 12), (form.nodeName || form.instanceId || '节点').slice(0, 12))
             )
           ),
           h('div', { className: 'dsh-sync-switch-list' },
@@ -2371,7 +2360,7 @@ window.__ModuleLoader__.load({
         if (!n || !n.instanceId) continue;
         const raw = String(n.badgeLabel || '').trim();
         const fallback = String(n.displayName || n.instanceId || '').trim().slice(0, 8) || String(n.instanceId);
-        const isGenericPc = raw === '电脑' || /^pc$/i.test(raw) || (!raw && String(n.instanceId).toLowerCase() === 'pc');
+        const isGenericPc = /^pc$/i.test(raw) || (!raw && String(n.instanceId).toLowerCase() === 'pc');
         if (isGenericPc) pcNodes.push(n);
         else map.set(n.instanceId, raw || fallback);
       }
@@ -2406,7 +2395,7 @@ window.__ModuleLoader__.load({
           const prevScore = scoreByTitle.has(key) ? scoreByTitle.get(key) : -1;
           if (score < prevScore) continue;
           const rawFBadge = String(f.badgeLabel || '').trim();
-          const isGenericFBadge = !rawFBadge || rawFBadge === '电脑' || /^pc$/i.test(rawFBadge);
+          const isGenericFBadge = !rawFBadge || /^pc$/i.test(rawFBadge);
           const baseLabel = (isGenericFBadge && clientBadgeMap.has(f.hostId))
             ? clientBadgeMap.get(f.hostId)
             : (rawFBadge || clientBadgeMap.get(f.hostId) || f.hostLabel || (ownerNode && ownerNode.displayName) || f.hostId || '');

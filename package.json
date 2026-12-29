@@ -1,6 +1,6 @@
 {
   "name": "dsh-sync-center",
-  "version": "2.1.2",
+  "version": "2.1.3",
   "type": "module",
   "description": "Multi-node Hub-and-Spoke real-time sync for DeepSeek Harness: one public coordinator hub with N child nodes, UI settings, session/frame mirroring, offline failover, cross-node tasks, memory, skills, models, schedules and plugins.",
   "author": "MaterDawn",
