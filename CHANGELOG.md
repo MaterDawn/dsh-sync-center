@@ -2,6 +2,13 @@
 
 All notable changes to `dsh-sync-center` will be documented in this file.
 
+## [2.2.1] - 2026-12-29
+
+### Fixed
+- **Preserve failed turns (`处理失败` / `本轮运行失败`) during mirror sync**: fixed `_materializeRemoteSessionInner` prematurely closing newly-opened turns when DSH 0.4 emits `turn/start` → `step/start` before the human `user/message`, which had silently dropped subsequent `turn/end { reason: { kind: 'error' } }` events. Also added a safeguard so error `turn/end` events arriving with no open turn still synthesize a `turn/start` → `turn/end (error)` pair.
+- **Sync `failed` / `lastError` & guard context-injection events**: tracked `summary.failed` and `summary.lastError` across `onSessionEvent`, `handleRemoteSessionEvent`, and `handleRemoteSessionUpsert`; prevented non-human `user/message` context injections (`runtime-context`, `time-context`, `agent-instructions`) from flipping remote `running` or overwriting `preview`.
+- **Remote dock failure badge**: `RemoteDock` now shows a red indicator dot, `处理失败` badge, and `本轮运行失败 · <error>` message instead of `已完成 · ...` when the remote turn errored.
+
 ## [2.2.0] - 2026-12-29
 
 ### Added

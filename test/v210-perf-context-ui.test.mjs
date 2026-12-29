@@ -324,6 +324,64 @@ try {
   assert.ok(memFrames.some((f) => f.type === 'memory.override' && f.path === hostRel && f.mode === 'local-only'));
   memCenter.dispose();
 
+  // 11. v2.2.1 failed turn mirroring (DSH 0.4 step/start -> user/message -> context -> step/end -> turn/end error)
+  const errCenter = makeCenter(homeA, { instanceId: 'pc', role: 'node', displayName: 'PC' });
+  const errSid = 'session-err-1';
+  const appended = [];
+  const mockMirrorSess = {
+    id: errSid,
+    seq: 0,
+    log: [],
+    projections: { values: {} },
+    snapshotEvents() { return this.log; },
+    append(type, data, opts) {
+      this.seq += 1;
+      const rec = { seq: this.seq, type, data, ...(opts || {}) };
+      this.log.push(rec);
+      appended.push(rec);
+    },
+  };
+  errCenter.proxyWorkspacesByFolderKey.set('server:ws1', {
+    localWorkspaceId: 'local-ws1', localProxyPath: homeA, folderKey: 'server:ws1', hostId: 'server',
+  });
+  errCenter.ctx.workspaceRegistry.get = () => ({ id: 'local-ws1', path: homeA, title: '服务器任务', sessionIds: [errSid] });
+  errCenter.ctx.get = (name) => {
+    if (name === 'sessions') return { get: (id) => (id === errSid ? mockMirrorSess : null) };
+    return undefined;
+  };
+  errCenter.sessions.set(errSid, {
+    id: errSid, hostId: 'server', folderKey: 'server:ws1', cwd: homeA, blank: false, running: false, preview: 'old', lastSeq: 0, updatedAt: Date.now(),
+  });
+  errCenter.scheduleMaterializeRemoteSession = () => {};
+  const errDetail = '400: {"code":"loomy_upstream","message":"上游返回 400: 请求有误","type":"api_error"}';
+  const seqEvents = [
+    { seq: 10, time: Date.now(), type: 'step/start', data: { turn: 154, step: 1 } },
+    { seq: 11, time: Date.now(), type: 'user/message', surfaceOp: 'append', data: { role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: '积分扣除问题' }] } },
+    { seq: 12, time: Date.now(), type: 'user/message', surfaceOp: 'append', data: { role: 'user', source: { kind: 'runtime-context' }, content: [{ type: 'text', text: 'runtime noise' }] } },
+    { seq: 13, time: Date.now(), type: 'user/message', surfaceOp: 'append', data: { role: 'user', source: { kind: 'time-context' }, content: [{ type: 'text', text: 'time noise' }] } },
+    { seq: 14, time: Date.now(), type: 'step/end', data: { turn: 154, step: 1 } },
+    { seq: 15, time: Date.now(), type: 'turn/end', data: { turn: 154, reason: { kind: 'error', error: { message: errDetail, code: 'INVALID_REQUEST', status: 400 } } } },
+  ];
+  for (const ev of seqEvents) {
+    errCenter.handleRemoteSessionEvent({ sessionId: errSid, event: ev });
+  }
+  const esum = errCenter.sessions.get(errSid);
+  assert.equal(esum.failed, true, 'turn/end error must set summary.failed=true');
+  assert.ok(esum.lastError.includes('400'), 'summary.lastError must retain error detail');
+  assert.equal(esum.preview, '积分扣除问题', 'context injections must not overwrite summary.preview');
+
+  await errCenter._materializeRemoteSessionInner(errSid);
+  const turnEnds = appended.filter((e) => e.type === 'turn/end');
+  assert.equal(turnEnds.length, 1, 'must emit exactly one turn/end for step/start -> user/message -> turn/end error');
+  assert.equal(turnEnds[0].data.reason.kind, 'error', 'turn/end reason.kind must remain error');
+  assert.equal(turnEnds[0].data.reason.error.code, 'INVALID_REQUEST');
+  assert.ok(turnEnds[0].data.reason.error.message.includes('loomy_upstream'));
+
+  errCenter.handleRemoteSessionEvent({ sessionId: errSid, event: { seq: 16, time: Date.now(), type: 'turn/start', data: { turn: 155 } } });
+  assert.equal(errCenter.sessions.get(errSid).failed, false, 'next turn/start must clear failed');
+  assert.equal(errCenter.sessions.get(errSid).lastError, '');
+  errCenter.dispose();
+
   center.dispose();
   centerB.dispose();
   console.log('v210-perf-context-ui.test.mjs: PASS');

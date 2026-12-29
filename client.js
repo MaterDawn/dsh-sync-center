@@ -2914,6 +2914,8 @@ window.__ModuleLoader__.load({
 
       const hostLabel = rs.hostLabel || (proxy && proxy.hostLabel) || rs.hostId;
       const subCount = online ? (Number(rs.runningSubagentCount) || 0) : 0;
+      const failed = Boolean(rs.failed);
+      const lastErr = String(rs.lastError || '').replace(/\s+/g, ' ').trim();
       const toolBlocks = blocks.filter((b) => b.type === 'tool-call');
       const lastTool = toolBlocks.length > 0 ? toolBlocks[toolBlocks.length - 1] : null;
       const textSum = blocks.filter((b) => b.type === 'text').map((b) => b.text || '').join('');
@@ -2928,15 +2930,18 @@ window.__ModuleLoader__.load({
             : (textSum
               ? textSum.replace(/\s+/g, ' ').slice(-80)
               : (lastReason ? ('思考 · ' + lastReason.slice(-68)) : '正在执行中，等待模型/工具返回…')))
-          : (subCount > 0 ? (subCount + ' 个子代理运行中') : (rs.preview ? ('已完成 · ' + rs.preview.slice(0, 72)) : '已完成 · 已同步至上方对话'));
+          : failed
+            ? (lastErr ? ('本轮运行失败 · ' + lastErr.slice(0, 90)) : '本轮运行失败')
+            : (subCount > 0 ? (subCount + ' 个子代理运行中') : (rs.preview ? ('已完成 · ' + rs.preview.slice(0, 72)) : '已完成 · 已同步至上方对话'));
 
       const switchMode = (next) => { setMode(next); writeViewMode(next); };
 
       return h('div', { className: 'dsh-sync-native-dock' },
         activePrompt ? h(RemotePromptCard, { prompt: activePrompt, hostLabel }) : null,
         h('div', { className: 'dsh-sync-dock-bar' },
-          (running || subCount > 0) ? h('span', { className: 'dsh-sync-spinner', style: { width: 12, height: 12, borderWidth: 1.8 } }) : h('span', { className: 'dsh-sync-dot ' + (online ? 'ok' : 'err') }),
+          (running || subCount > 0) ? h('span', { className: 'dsh-sync-spinner', style: { width: 12, height: 12, borderWidth: 1.8 } }) : h('span', { className: 'dsh-sync-dot ' + (online ? (failed ? 'err' : 'ok') : 'err') }),
           h('span', { className: 'dsh-sync-badge host' }, '运行于 ' + hostLabel),
+          !running && online && failed ? h('span', { className: 'dsh-sync-badge err' }, '处理失败') : null,
           subCount > 0 ? h('span', { className: 'dsh-sync-badge shared' }, subCount + ' 个子代理运行中') : null,
           running ? h('span', { className: 'dsh-sync-badge shared' }, (stream && stream.step ? ('Step ' + stream.step + ' · ') : '') + frameCount + ' 帧' + (charCount ? (' · ' + charCount + ' 字') : '')) : null,
           !online ? h('span', { className: 'dsh-sync-badge warn' }, '对端离线') : null,
