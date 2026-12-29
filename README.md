@@ -60,7 +60,10 @@ flowchart LR
 | **Cross-platform skills** | Syncs text skill assets to `$DSH_HOME/skills` with platform path rewriting; native skills are never shadowed. |
 | **Third-party API models** | Syncs `llm-pi-ai` provider configs and credentials while preserving local loopback (`127.0.0.1` / `localhost`) endpoints per host. |
 | **Plugin sync & version gate** | Syncs installed plugins across hosts with OS/surface/viewport adaptation and `engines.dsh` semver compatibility gating before auto-install. |
-| **Mirrored schedules** | Created and executed once on the owner host; peer nodes display read-only live mirrors. |
+| **Mirrored schedules & clock icon** | Created and executed once on the owner host; peer nodes project active remote schedules directly into sidebar clock icons (`sidebar.session.row.leading`), hover cards, and a header popover with Run/Pause actions. |
+| **Interactive popup & sidebar badge sync** | Mirrors live `ask_user_question` and `approval` popups bidirectionally with interactive cards, plus native sidebar `待回答` / `待审批` / `计划待审` status via `uiSession.registerPendingInteraction()`. |
+| **Session mode, read state & order** | Syncs `agentPreset` (`standard` / `ptc`), read/unread/failed status (without false unread dots on replay), `unarchiveSession` / `archiveAllSessions`, drag ordering, pin order, and running subagent counts. |
+| **Global `AGENTS.md` & model prefs** | Toggleable sync for `~/.dsh/AGENTS.md` (empty-write guard + rotating backups) and global `agentDefaultModel` / `auxiliaryModel` preferences. |
 | **UI configuration** | Built into **Plugin Settings** (`settings.section`) and the **节点与配置** tab inside Sync Center — with one-click token generation, eye toggle to reveal/copy, and node onboarding snippet copy. |
 
 ---

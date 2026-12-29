@@ -48,6 +48,7 @@ window.__ModuleLoader__.load({
       streams: {},
       frameCounts: {},
       promptsBySession: {},
+      schedulesBySession: {},
       listeners: new Set(),
       started: false,
       stopped: false,
@@ -65,6 +66,9 @@ window.__ModuleLoader__.load({
         this.cachedView = null;
         try {
           if (pluginCtx) syncNativeRunningState(pluginCtx, this.getView());
+        } catch (_) { /* ignore */ }
+        try {
+          if (pluginCtx && typeof syncRemotePendingInteractions === 'function') syncRemotePendingInteractions(this.getView());
         } catch (_) { /* ignore */ }
         try {
           scheduleDecorateFolders();
@@ -112,6 +116,17 @@ window.__ModuleLoader__.load({
           }
         }
         this.promptsBySession = pBySess;
+        const schBySess = {};
+        if (state && Array.isArray(state.schedules)) {
+          for (const item of state.schedules) {
+            if (!item || item.status !== 'active') continue;
+            const sid = item.target && item.target.kind === 'session' ? item.target.sessionId : '';
+            if (!sid) continue;
+            if (!schBySess[sid]) schBySess[sid] = [];
+            schBySess[sid].push(item);
+          }
+        }
+        this.schedulesBySession = schBySess;
       },
       getView() {
         if (!this.cachedView) {
@@ -124,6 +139,7 @@ window.__ModuleLoader__.load({
             streams: this.streams,
             frameCounts: this.frameCounts,
             promptsBySession: this.promptsBySession,
+          schedulesBySession: this.schedulesBySession,
           };
         }
         return this.cachedView;
@@ -537,6 +553,51 @@ window.__ModuleLoader__.load({
   .dsh-sync-dock-preview{min-width:90px;font-size:11px;}
   .dsh-sync-badge{font-size:9.5px;padding:1px 5px;}
 }
+.dsh-sync-sched-mark {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 14px; height: 14px; color: var(--dsw-alias-label-secondary, #6b7280);
+  opacity: .85; cursor: default;
+}
+.dsh-sync-sched-hover {
+  display: flex; flex-direction: column; gap: 4px; margin: 4px 0;
+  padding: 4px 0; border-top: 1px solid var(--dsw-alias-border-l2, rgba(127,127,127,.16));
+}
+.dsh-sync-sched-hover-row {
+  display: flex; align-items: flex-start; gap: 6px; font-size: 11.5px; line-height: 1.35;
+  color: var(--dsw-alias-label-primary, #1f2328);
+}
+.dsh-sync-sched-hover-meta { color: var(--dsw-alias-label-secondary, #6b7280); font-size: 11px; }
+.dsh-sync-sched-hdr-wrap { position: relative; display: inline-flex; align-items: center; }
+.dsh-sync-sched-hdr-btn {
+  display: inline-flex; align-items: center; gap: 4px; height: 26px; padding: 0 7px;
+  border-radius: 7px; border: 1px solid transparent; background: transparent;
+  color: var(--dsw-alias-label-secondary, #6b7280); cursor: pointer; font-size: 11.5px;
+}
+.dsh-sync-sched-hdr-btn:hover { background: var(--dsw-alias-interactive-bg-hover, rgba(127,127,127,.12)); color: var(--dsw-alias-label-primary, #1f2328); }
+.dsh-sync-sched-pop {
+  position: absolute; top: calc(100% + 6px); right: 0; z-index: 9999; width: 290px;
+  max-width: calc(100vw - 24px); padding: 10px; border-radius: 11px;
+  background: var(--dsw-alias-bg-layer-2, #ffffff);
+  border: 1px solid var(--dsw-alias-border-l3, rgba(127,127,127,.24));
+  box-shadow: 0 10px 30px rgba(0,0,0,.16);
+  display: flex; flex-direction: column; gap: 8px;
+}
+.dsh-sync-sched-pop-item {
+  padding: 7px 8px; border-radius: 8px;
+  border: 1px solid var(--dsw-alias-border-l2, rgba(127,127,127,.18));
+  background: var(--dsw-alias-bg-layer-1, rgba(127,127,127,.04));
+  display: flex; flex-direction: column; gap: 4px;
+}
+.dsh-sync-prefs-card {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 8px 12px; margin-bottom: 8px; border-radius: 9px;
+  border: 1px solid var(--dsw-alias-border-l2, rgba(127,127,127,.22));
+  background: var(--dsw-alias-bg-layer-1, rgba(127,127,127,.04));
+  font-size: 12px; flex-wrap: wrap;
+}
+.dsh-sync-prefs-card-info { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
+.dsh-sync-prefs-card-title { font-weight: 600; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.dsh-sync-prefs-card-meta { color: var(--dsw-alias-label-secondary, #6b7280); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 `;
 
     const STYLE_TAG_ID = 'dsh-sync-center-style';
@@ -786,6 +847,8 @@ window.__ModuleLoader__.load({
             hubOrigin: cfg.hubOrigin || '',
             publicHubUrl: cfg.publicHubUrl || '',
             lockWorkspaceFolders: Boolean(cfg.lockWorkspaceFolders),
+            syncGlobalInstructions: cfg.syncGlobalInstructions !== false,
+            syncGlobalModelPrefs: cfg.syncGlobalModelPrefs !== false,
             tokenRef: cfg.tokenRef || 'DSH_SYNC_TOKEN',
             tokenConfigured: Boolean(cfg.tokenConfigured),
             tunnelHost: tun.host || '',
@@ -828,6 +891,8 @@ window.__ModuleLoader__.load({
           hubOrigin: form.hubOrigin.trim(),
           publicHubUrl: form.publicHubUrl.trim(),
           lockWorkspaceFolders: Boolean(form.lockWorkspaceFolders),
+          syncGlobalInstructions: Boolean(form.syncGlobalInstructions),
+          syncGlobalModelPrefs: Boolean(form.syncGlobalModelPrefs),
           tunnel: {
             enabled: form.connectionMode === 'ssh-tunnel',
             host: form.tunnelHost.trim(),
@@ -969,6 +1034,14 @@ window.__ModuleLoader__.load({
           h('label', { className: 'dsh-sync-check', style: { marginTop: 2 } },
             h('input', { type: 'checkbox', checked: Boolean(form.lockWorkspaceFolders), onChange: (e) => patch('lockWorkspaceFolders', e.target.checked) }),
             h('span', null, '锁定工作区防误删（仅隐藏危险操作，所有文件夹仍保留原生右键重命名能力）')
+          ),
+          h('label', { className: 'dsh-sync-check', style: { marginTop: 2 } },
+            h('input', { type: 'checkbox', checked: Boolean(form.syncGlobalInstructions), onChange: (e) => patch('syncGlobalInstructions', e.target.checked) }),
+            h('span', null, '同步全局工作指令（~/.dsh/AGENTS.md，覆盖前自动备份）')
+          ),
+          h('label', { className: 'dsh-sync-check', style: { marginTop: 2 } },
+            h('input', { type: 'checkbox', checked: Boolean(form.syncGlobalModelPrefs), onChange: (e) => patch('syncGlobalModelPrefs', e.target.checked) }),
+            h('span', null, '同步全局默认模型与辅助模型偏好')
           )
         ),
         h('div', { className: 'dsh-sync-form-card' },
@@ -1296,6 +1369,34 @@ window.__ModuleLoader__.load({
         }
       }
 
+      async function toggleOrSyncGlobalInstructions(enabled) {
+        setBusy('sync-instr');
+        try {
+          const payload = enabled === undefined ? { action: 'sync_global_instructions' } : { action: 'sync_global_instructions', enabled: Boolean(enabled) };
+          await api('/action', { method: 'POST', body: JSON.stringify(payload) });
+          await refreshState();
+          showNotice(enabled === undefined ? '已触发全局 AGENTS.md 同步' : (enabled ? '已开启全局 AGENTS.md 同步' : '已关闭全局 AGENTS.md 同步'), 'success');
+        } catch (error) {
+          showNotice(error.message || String(error), 'error');
+        } finally {
+          setBusy('');
+        }
+      }
+
+      async function toggleOrSyncGlobalModelPrefs(enabled) {
+        setBusy('sync-model-prefs');
+        try {
+          const payload = enabled === undefined ? { action: 'sync_global_model_prefs' } : { action: 'sync_global_model_prefs', enabled: Boolean(enabled) };
+          await api('/action', { method: 'POST', body: JSON.stringify(payload) });
+          await refreshState();
+          showNotice(enabled === undefined ? '已触发全局默认/辅助模型同步' : (enabled ? '已开启全局模型偏好同步' : '已关闭全局模型偏好同步'), 'success');
+        } catch (error) {
+          showNotice(error.message || String(error), 'error');
+        } finally {
+          setBusy('');
+        }
+      }
+
       async function syncPluginsNow() {
         setBusy('sync_plugins');
         try {
@@ -1435,6 +1536,27 @@ window.__ModuleLoader__.load({
             h('div', { className: 'hint' }, '共享记忆实时同步并注入两端上下文；主机专属记忆按 hosts/<主机>/ 隔离，不覆盖原生记忆。'),
             h('button', { type: 'button', className: 'dsh-sync-btn small primary', onClick: () => setMemoryForm((v) => Object.assign({}, v, { open: !v.open })) }, memoryForm.open ? '收起' : '＋ 新增共享记忆')
           ),
+          (() => {
+            const gi = (snap && snap.globalInstructions) || {};
+            const giOn = !snap || !snap.config || snap.config.syncGlobalInstructions !== false;
+            return h('div', { className: 'dsh-sync-prefs-card' },
+              h('div', { className: 'dsh-sync-prefs-card-info' },
+                h('div', { className: 'dsh-sync-prefs-card-title' },
+                  h('span', { className: 'dsh-sync-dot ' + (giOn && gi.exists ? 'ok' : (giOn ? 'warn' : '')) }),
+                  '全局工作指令（~/.dsh/AGENTS.md）',
+                  h('span', { className: 'dsh-sync-badge ' + (giOn ? 'shared' : '') }, giOn ? (gi.exists ? '已同步' : '等待同步') : '已关闭')
+                ),
+                h('div', { className: 'dsh-sync-prefs-card-meta' },
+                  gi.exists ? (formatBytes(gi.size || 0) + (gi.updatedBy ? (' · 来源 ' + gi.updatedBy) : '') + (gi.mtimeMs ? (' · 更新 ' + formatTime(gi.mtimeMs)) : '')) : '本机尚无 AGENTS.md，同步覆盖前自动备份'
+                )
+              ),
+              h('label', { className: 'dsh-sync-check', style: { margin: 0 } },
+                h('input', { type: 'checkbox', checked: giOn, onChange: (e) => toggleOrSyncGlobalInstructions(e.target.checked) }),
+                h('span', null, '启用')
+              ),
+              h('button', { type: 'button', className: 'dsh-sync-btn small', disabled: busy === 'sync-instr' || !giOn, onClick: () => toggleOrSyncGlobalInstructions(undefined) }, busy === 'sync-instr' ? '同步中…' : '立即同步')
+            );
+          })(),
           memoryForm.open ? h('div', { className: 'dsh-sync-form-card' },
             h('div', { className: 'dsh-sync-form-row' },
               h('label', { className: 'dsh-sync-label' }, '标题', h('input', { className: 'dsh-sync-input', value: memoryForm.title, placeholder: '例如：项目约定', onChange: (e) => setMemoryForm(Object.assign({}, memoryForm, { title: e.target.value })) }))
@@ -1589,6 +1711,30 @@ window.__ModuleLoader__.load({
                 h('div', { className: 'hint' }, '自动双向同步两端 cordis.patch.yml 中的第三方 API 模型配置（llm-pi-ai）及对应 API Key 凭据；本机回环地址（127.0.0.1）与对端外网地址自动保留不互覆。'),
                 h('button', { type: 'button', className: 'dsh-sync-btn small primary', disabled: busy === 'sync-models', onClick: syncModelsNow }, busy === 'sync-models' ? '同步中…' : '立即同步模型')
               ),
+              (() => {
+                const gp = (snap && snap.globalModelPrefs) || {};
+                const gpOn = !snap || !snap.config || snap.config.syncGlobalModelPrefs !== false;
+                const defTxt = gp.defaultModel ? (gp.defaultModel.provider + '/' + gp.defaultModel.model + (gp.defaultModel.reasoningEffort ? (' · ' + gp.defaultModel.reasoningEffort) : '')) : '未设置';
+                const auxModel = gp.auxiliaryModel && gp.auxiliaryModel.model;
+                const auxTxt = typeof auxModel === 'string' ? auxModel : (auxModel && auxModel.provider ? (auxModel.provider + '/' + auxModel.model) : '自动');
+                return h('div', { className: 'dsh-sync-prefs-card' },
+                  h('div', { className: 'dsh-sync-prefs-card-info' },
+                    h('div', { className: 'dsh-sync-prefs-card-title' },
+                      h('span', { className: 'dsh-sync-dot ' + (gpOn && gp.defaultModel ? 'ok' : (gpOn ? 'warn' : '')) }),
+                      '全局默认模型 & 辅助模型',
+                      h('span', { className: 'dsh-sync-badge ' + (gpOn ? 'shared' : '') }, gpOn ? '自动同步' : '已关闭')
+                    ),
+                    h('div', { className: 'dsh-sync-prefs-card-meta' },
+                      '默认：' + defTxt + ' · 辅助：' + auxTxt + (gp.updatedBy ? (' · 来源 ' + gp.updatedBy) : '')
+                    )
+                  ),
+                  h('label', { className: 'dsh-sync-check', style: { margin: 0 } },
+                    h('input', { type: 'checkbox', checked: gpOn, onChange: (e) => toggleOrSyncGlobalModelPrefs(e.target.checked) }),
+                    h('span', null, '启用')
+                  ),
+                  h('button', { type: 'button', className: 'dsh-sync-btn small', disabled: busy === 'sync-model-prefs' || !gpOn, onClick: () => toggleOrSyncGlobalModelPrefs(undefined) }, busy === 'sync-model-prefs' ? '同步中…' : '立即同步')
+                );
+              })(),
               h('div', { className: 'dsh-sync-resource-list', style: { width: '100%', flex: 1 } },
                 (!snap || !Array.isArray(snap.models) || snap.models.length === 0)
                   ? h('div', { className: 'dsh-sync-empty' }, '当前尚未检测到第三方 API 模型提供方。')
@@ -1771,6 +1917,18 @@ window.__ModuleLoader__.load({
           seenRemote.add(id);
           const nodeOnline = isNodeOnline(storeView.snap, rs.hostId);
           const running = Boolean(nodeOnline && (rs.running || (storeView.streams && storeView.streams[id] && storeView.streams[id].active)));
+          if (nodeOnline && Array.isArray(rs.runningSubagentIds)) {
+            for (const childId of rs.runningSubagentIds) {
+              if (!childId || typeof childId !== 'string') continue;
+              seenRemote.add(childId);
+              const cPrev = lastAppliedRunning.get(childId) === true;
+              const cRowRunning = listSnap && listSnap.byId && listSnap.byId[childId] ? Boolean(listSnap.byId[childId].running) : undefined;
+              if (!cPrev || cRowRunning === false) {
+                applyRunningToNative(sessionsSvc, statusSvc, childId, true);
+                lastAppliedRunning.set(childId, true);
+              }
+            }
+          }
           const prev = lastAppliedRunning.get(id) === true;
           const listRowRunning = listSnap && listSnap.byId && listSnap.byId[id] ? Boolean(listSnap.byId[id].running) : undefined;
           const sessionObj = getNativeSessionObj(sessionsSvc, id);
@@ -2175,6 +2333,7 @@ window.__ModuleLoader__.load({
       }
 
       const hostLabel = rs.hostLabel || (proxy && proxy.hostLabel) || rs.hostId;
+      const subCount = online ? (Number(rs.runningSubagentCount) || 0) : 0;
       const toolBlocks = blocks.filter((b) => b.type === 'tool-call');
       const lastTool = toolBlocks.length > 0 ? toolBlocks[toolBlocks.length - 1] : null;
       const textSum = blocks.filter((b) => b.type === 'text').map((b) => b.text || '').join('');
@@ -2183,15 +2342,16 @@ window.__ModuleLoader__.load({
         ? (wasRunningOffline ? ('对端已离线（断连前仍在运行）· 发送消息将切换至「' + localName + '」继续执行') : ('对端已离线 · 发送消息将自动切换至「' + localName + '」继续执行'))
         : running
           ? (lastTool ? ('执行中 · 正在调用工具 ' + (lastTool.name || '')) : (textSum ? textSum.replace(/\s+/g, ' ').slice(-80) : '正在执行中，等待模型/工具返回…'))
-          : (rs.preview ? ('已完成 · ' + rs.preview.slice(0, 72)) : '已完成 · 已同步至上方对话');
+          : (subCount > 0 ? (subCount + ' 个子代理运行中') : (rs.preview ? ('已完成 · ' + rs.preview.slice(0, 72)) : '已完成 · 已同步至上方对话'));
 
       const switchMode = (next) => { setMode(next); writeViewMode(next); };
 
       return h('div', { className: 'dsh-sync-native-dock' },
         activePrompt ? h(RemotePromptCard, { prompt: activePrompt, hostLabel }) : null,
         h('div', { className: 'dsh-sync-dock-bar' },
-          running ? h('span', { className: 'dsh-sync-spinner', style: { width: 12, height: 12, borderWidth: 1.8 } }) : h('span', { className: 'dsh-sync-dot ' + (online ? 'ok' : 'err') }),
+          (running || subCount > 0) ? h('span', { className: 'dsh-sync-spinner', style: { width: 12, height: 12, borderWidth: 1.8 } }) : h('span', { className: 'dsh-sync-dot ' + (online ? 'ok' : 'err') }),
           h('span', { className: 'dsh-sync-badge host' }, '运行于 ' + hostLabel),
+          subCount > 0 ? h('span', { className: 'dsh-sync-badge shared' }, subCount + ' 个子代理运行中') : null,
           running ? h('span', { className: 'dsh-sync-badge shared' }, (stream && stream.step ? ('Step ' + stream.step + ' · ') : '') + frameCount + ' 帧' + (charCount ? (' · ' + charCount + ' 字') : '')) : null,
           !online ? h('span', { className: 'dsh-sync-badge warn' }, '对端离线') : null,
           h('span', { className: 'dsh-sync-dock-preview', title: preview }, preview),
@@ -2247,12 +2407,13 @@ window.__ModuleLoader__.load({
         : [];
       const activePrompt = online && activePrompts.length > 0 ? activePrompts[0] : null;
       const running = Boolean(online && (rs.running || (store.streams[sessionId] && store.streams[sessionId].active)));
+      const subCount = online ? (Number(rs.runningSubagentCount) || 0) : 0;
       const hostLabel = rs.hostLabel || rs.hostId;
       const badgeText = !online
         ? ('已离线 · ' + hostLabel)
         : activePrompt
-          ? ((activePrompt.kind === 'approval' ? '待审批 · ' : '待回答 · ') + hostLabel)
-          : (running ? ('实时运行 · ' + hostLabel) : ('运行于 ' + hostLabel));
+          ? ((activePrompt.kind === 'approval' ? '待审批 · ' : (activePrompt.intent && activePrompt.intent.kind === 'plan-review' ? '计划待审 · ' : '待回答 · ')) + hostLabel)
+          : (running ? ('实时运行 · ' + hostLabel + (subCount > 0 ? (' · ' + subCount + '子代理') : '')) : (subCount > 0 ? (subCount + '子代理运行中 · ' + hostLabel) : ('运行于 ' + hostLabel)));
       return h('button', {
         type: 'button',
         className: 'dsh-sync-hdr-badge',
@@ -2261,11 +2422,205 @@ window.__ModuleLoader__.load({
       }, h('span', { className: 'dsh-sync-dot ' + (!online ? 'err' : (activePrompt ? 'warn pulse' : (running ? 'ok pulse' : 'ok'))) }), h('span', null, badgeText));
     }
 
+    // ---------------------------------------------------------------------------
+    // P0-1: Remote schedule native UI projection (clock icon, hover card, header)
+    // ---------------------------------------------------------------------------
+
+    const CLOCK_SVG = (size) => h('svg', {
+      width: size || 14,
+      height: size || 14,
+      viewBox: '0 0 24 24',
+      fill: 'none',
+      stroke: 'currentColor',
+      strokeWidth: 2,
+      strokeLinecap: 'round',
+      strokeLinejoin: 'round',
+      'aria-hidden': 'true',
+    }, h('circle', { cx: 12, cy: 12, r: 9 }), h('path', { d: 'M12 7v5l3 2' }));
+
+    function remoteSchedulesForSession(storeView, sessionId) {
+      if (!storeView || !sessionId || !storeView.snap) return [];
+      const localId = storeView.snap.local && storeView.snap.local.instanceId;
+      const map = storeView.schedulesBySession;
+      const list = map && Array.isArray(map[sessionId]) ? map[sessionId] : [];
+      if (list.length === 0) return [];
+      return list.filter((item) => item && item.status === 'active' && item.hostId && item.hostId !== localId);
+    }
+
+    function formatRemoteNextRun(iso) {
+      if (!iso) return '';
+      const ts = Date.parse(iso);
+      if (!Number.isFinite(ts)) return String(iso);
+      const diff = ts - Date.now();
+      const absMin = Math.round(Math.abs(diff) / 60000);
+      const stamp = formatTime(ts);
+      if (diff < 0) return stamp + '（已过 ' + (absMin < 60 ? absMin + '分钟' : Math.round(absMin / 60) + '小时') + '）';
+      if (absMin < 60) return stamp + '（' + Math.max(1, absMin) + '分钟后）';
+      if (absMin < 1440) return stamp + '（' + Math.round(absMin / 60) + '小时后）';
+      return stamp + '（' + Math.round(absMin / 1440) + '天后）';
+    }
+
+    function formatRemoteScheduleFreq(item) {
+      const label = String((item && item.timingLabel) || '');
+      const m = /FREQ=([A-Z]+)/i.exec(label);
+      const freq = m ? m[1].toUpperCase() : '';
+      if (freq === 'DAILY') return '每天';
+      if (freq === 'WEEKLY') return '每周';
+      if (freq === 'MONTHLY') return '每月';
+      if (freq === 'HOURLY') return '每小时';
+      if (item && item.kind === 'once') return '单次';
+      return label.replace(/\s+/g, ' ').slice(0, 26) || '定时';
+    }
+
+    function RemoteScheduleMark(props) {
+      const store = useSyncStore();
+      const sessionId = props && props.sessionId;
+      const list = remoteSchedulesForSession(store, sessionId);
+      if (list.length === 0) return null;
+      const label = list.length + ' 个远端定时任务（' + (list[0].hostLabel || list[0].hostId) + '）';
+      return h('span', {
+        className: 'dsh-sync-sched-mark',
+        'data-dsh-sync-schedule-mark': String(list.length),
+        title: label,
+        onClick: (e) => { if (e && e.stopPropagation) e.stopPropagation(); },
+      }, CLOCK_SVG(14));
+    }
+
+    function RemoteScheduleHover(props) {
+      const store = useSyncStore();
+      const sessionId = props && props.sessionId;
+      const list = remoteSchedulesForSession(store, sessionId);
+      if (list.length === 0) return null;
+      const shown = list.slice(0, 2);
+      const omitted = Math.max(0, list.length - shown.length);
+      return h('div', { className: 'dsh-sync-sched-hover', 'data-dsh-sync-schedule-hover': '' },
+        shown.map((item) => h('div', { key: item.key, className: 'dsh-sync-sched-hover-row' },
+          h('span', { style: { flexShrink: 0, marginTop: 2, opacity: 0.78 } }, CLOCK_SVG(12)),
+          h('div', { style: { minWidth: 0, display: 'flex', flexDirection: 'column', gap: 1 } },
+            h('span', { style: { fontWeight: 500 } }, (item.title || '定时任务') + ' · ' + (item.hostLabel || item.hostId)),
+            h('span', { className: 'dsh-sync-sched-hover-meta' }, formatRemoteScheduleFreq(item) + (item.scheduledAt ? (' · ' + formatRemoteNextRun(item.scheduledAt)) : ''))
+          )
+        )),
+        omitted > 0 ? h('div', { className: 'dsh-sync-sched-hover-meta' }, '另有 ' + omitted + ' 个远端定时任务') : null
+      );
+    }
+
+    function RemoteScheduleHeaderAction(props) {
+      const store = useSyncStore();
+      const [open, setOpen] = useState(false);
+      const [busyKey, setBusyKey] = useState('');
+      const wrapRef = useRef(null);
+      const sessionId = (props && props.sessionId) || (props && props.session && props.session.sessionId) || '';
+      const list = remoteSchedulesForSession(store, sessionId);
+      useEffect(() => {
+        if (!open) return undefined;
+        const onDocClick = (e) => {
+          if (wrapRef.current && !wrapRef.current.contains(e.target)) setOpen(false);
+        };
+        document.addEventListener('pointerdown', onDocClick);
+        return () => document.removeEventListener('pointerdown', onDocClick);
+      }, [open]);
+      if (list.length === 0) return null;
+      const runOp = async (item, op) => {
+        setBusyKey(item.key + ':' + op);
+        try {
+          await api('/action', { method: 'POST', body: JSON.stringify({ action: 'schedule_op', scheduleKey: item.key, op }) });
+          syncStore.refreshState && syncStore.refreshState();
+        } catch (_) { /* ignore */ } finally {
+          setBusyKey('');
+        }
+      };
+      return h('div', { className: 'dsh-sync-sched-hdr-wrap', ref: wrapRef },
+        h('button', {
+          type: 'button',
+          className: 'dsh-sync-sched-hdr-btn',
+          title: list.length + ' 个远端定时任务',
+          onClick: () => setOpen((v) => !v),
+        }, CLOCK_SVG(14), h('span', null, String(list.length))),
+        open ? h('div', { className: 'dsh-sync-sched-pop' },
+          h('div', { style: { fontWeight: 600, fontSize: 12, display: 'flex', justifyContent: 'space-between', alignItems: 'center' } },
+            h('span', null, '远端定时任务（' + list.length + '）'),
+            h('button', { type: 'button', className: 'dsh-sync-btn ghost small', onClick: () => { setOpen(false); bus.setOpen(true); } }, '打开同步中心')
+          ),
+          list.map((item) => h('div', { key: item.key, className: 'dsh-sync-sched-pop-item' },
+            h('div', { style: { fontWeight: 500, fontSize: 12 } }, (item.title || '定时任务')),
+            h('div', { className: 'dsh-sync-sched-hover-meta' }, (item.hostLabel || item.hostId) + ' · ' + formatRemoteScheduleFreq(item) + (item.scheduledAt ? (' · ' + formatRemoteNextRun(item.scheduledAt)) : '')),
+            h('div', { style: { display: 'flex', gap: 6, marginTop: 2 } },
+              h('button', { type: 'button', className: 'dsh-sync-btn small', disabled: busyKey === item.key + ':run', onClick: () => runOp(item, 'run') }, busyKey === item.key + ':run' ? '运行中…' : '立即运行'),
+              h('button', { type: 'button', className: 'dsh-sync-btn small', disabled: busyKey === item.key + ':pause', onClick: () => runOp(item, 'pause') }, '暂停')
+            )
+          ))
+        ) : null
+      );
+    }
+
+    // ---------------------------------------------------------------------------
+    // P0-2: Native sidebar pending interaction bridge (待回答 / 待审批 / 计划待审)
+    // ---------------------------------------------------------------------------
+
+    let publishRemotePending = null;
+    const activeRemotePending = new Map();
+
+    function pendingKindOf(prompt) {
+      if (!prompt) return 'question';
+      if (prompt.kind === 'approval' || (prompt.intent && prompt.intent.kind === 'approval')) return 'approval';
+      if (prompt.intent && prompt.intent.kind === 'plan-review') return 'plan-review';
+      return 'question';
+    }
+
+    function syncRemotePendingInteractions(storeView) {
+      if (!publishRemotePending || !storeView || !storeView.snap) return;
+      const localId = storeView.snap.local && storeView.snap.local.instanceId;
+      const wanted = new Map();
+      const map = storeView.promptsBySession || {};
+      for (const sid of Object.keys(map)) {
+        const list = Array.isArray(map[sid]) ? map[sid] : [];
+        for (const pr of list) {
+          if (!pr || !pr.promptId || !pr.sessionId || !pr.hostId || pr.hostId === localId) continue;
+          if (!isNodeOnline(storeView.snap, pr.hostId)) continue;
+          wanted.set(pr.promptId, {
+            key: 'dsh-sync-remote-prompt:' + pr.promptId,
+            sessionId: pr.sessionId,
+            kind: pendingKindOf(pr),
+          });
+        }
+      }
+      for (const [promptId, entry] of [...activeRemotePending.entries()]) {
+        const next = wanted.get(promptId);
+        if (!next || next.kind !== entry.kind || next.sessionId !== entry.sessionId) {
+          try { if (typeof entry.dispose === 'function') entry.dispose(); } catch (_) { /* ignore */ }
+          activeRemotePending.delete(promptId);
+        }
+      }
+      for (const [promptId, item] of wanted.entries()) {
+        if (activeRemotePending.has(promptId)) continue;
+        try {
+          const dispose = publishRemotePending(item, () => {});
+          activeRemotePending.set(promptId, Object.assign({}, item, { dispose }));
+        } catch (_) { /* ignore */ }
+      }
+    }
+
+    function clearRemotePendingInteractions() {
+      for (const entry of activeRemotePending.values()) {
+        try { if (typeof entry.dispose === 'function') entry.dispose(); } catch (_) { /* ignore */ }
+      }
+      activeRemotePending.clear();
+    }
+
     return {
       inject: ['slots', 'uiWorkspace'],
       apply(ctx) {
         pluginCtx = ctx;
         ensureStyle();
+        try {
+          const uiSessionSvc = (ctx.get && ctx.get('uiSession')) || ctx.uiSession;
+          if (uiSessionSvc && typeof uiSessionSvc.registerPendingInteraction === 'function') {
+            publishRemotePending = uiSessionSvc.registerPendingInteraction(
+              (item) => (item && item.kind === 'approval' ? 3 : (item && item.kind === 'plan-review' ? 2 : 1))
+            );
+          }
+        } catch (_) { publishRemotePending = null; }
         syncStore.start();
         let unsubList = null;
         try {
@@ -2286,6 +2641,8 @@ window.__ModuleLoader__.load({
           ctx.effect(() => () => {
             if (typeof unsubList === 'function') { try { unsubList(); } catch (_) { /* ignore */ } unsubList = null; }
             if (folderObserver) { try { folderObserver.disconnect(); } catch (_) { /* ignore */ } folderObserver = null; }
+            clearRemotePendingInteractions();
+            publishRemotePending = null;
             clearFolderDecorations();
             syncStore.dispose();
             removeStyle();
@@ -2338,6 +2695,27 @@ window.__ModuleLoader__.load({
           id: 'dsh-sync-remote-badge',
           order: 5,
         }, RemoteHeaderBadge));
+        try {
+          ctx.slots.inject('sidebar.session.row.leading', () => ctx.slots.register({
+            name: 'sidebar.session.row.leading',
+            id: 'dsh-sync-schedule-mark',
+            order: 15,
+          }, RemoteScheduleMark));
+        } catch (_) { /* optional slot */ }
+        try {
+          ctx.slots.inject('sidebar.session.row.hover', () => ctx.slots.register({
+            name: 'sidebar.session.row.hover',
+            id: 'dsh-sync-schedule-hover',
+            order: 15,
+          }, RemoteScheduleHover));
+        } catch (_) { /* optional slot */ }
+        try {
+          ctx.slots.inject('conversation.session.header.utilities', () => ctx.slots.register({
+            name: 'conversation.session.header.utilities',
+            id: 'dsh-sync-schedule-header',
+            order: -4,
+          }, RemoteScheduleHeaderAction));
+        } catch (_) { /* optional slot */ }
       },
     };
   },

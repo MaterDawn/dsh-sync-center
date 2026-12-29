@@ -2,6 +2,20 @@
 
 All notable changes to `dsh-sync-center` will be documented in this file.
 
+## [2.0.2] - 2026-12-29
+
+### Added
+- **Native schedule UI projection (P0-1)**: registers `sidebar.session.row.leading` (clock icon), `sidebar.session.row.hover` (frequency & next run time), and `conversation.session.header.utilities` (remote schedule popover with Run/Pause actions) using compact schedules delivered inside `/state?lite=1`.
+- **Sidebar pending-interaction bridge (P0-2)**: registers remote active popups into DSH's `uiSession.registerPendingInteraction()` so mirrored sidebar rows natively show amber dot + `待回答` / `待审批` / `计划待审`.
+- **Session Agent Preset sync (P0-3)**: preserves `agent-preset/selected` in `compactEvent` and session summaries, passing `agentPreset` when creating mirror sessions and syncing mismatches on existing mirrors.
+- **Session read/unread/failed status sync (P0-4)**: hooks `sessionStatus.mark` and `turn/end`, merges state monotonically without echo loops, and prevents false unread dots after historical mirror replay.
+- **Unarchive & archive-all sync (P1-5)**: hooks `workspaceController.unarchiveSession` and `archiveAllSessions` with cross-node RPC (`task.unarchive`, `folder.archiveAll`) and manifest reconciliation.
+- **Layout order sync (P1-6)**: syncs workspace drag order (`insertBefore`), in-workspace session drag order (`insertSessionBefore`), and pin ordering (`layout.pinOrder`).
+- **Running subagent count sync (P1-7)**: propagates `runningSubagentCount` and `runningSubagentIds` across nodes and marks remote running child subagents in `isRemoteSessionRunning()` and native client state.
+- **Global `AGENTS.md` sync (P2-8)**: toggleable sync for `~/.dsh/AGENTS.md` with empty-content protection and automatic rotating backups (keeps 3 newest) before overwriting.
+- **Global default & auxiliary model sync (P2-9)**: toggleable sync for `agentDefaultModel` and `auxiliaryModel` preferences across connected nodes.
+- **Portable test coverage**: added `test/v202-full-sync.test.mjs` covering all 9 features.
+
 ## [2.0.1] - 2026-12-29
 
 ### Added
