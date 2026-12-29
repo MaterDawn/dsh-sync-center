@@ -505,7 +505,14 @@ window.__ModuleLoader__.load({
 .dsh-sync-subtab.active{background:color-mix(in srgb,var(--dsw-alias-label-primary) 10%,transparent);border-color:color-mix(in srgb,var(--dsw-alias-label-primary) 26%,transparent);color:var(--dsw-alias-label-primary);font-weight:500;}
 .dsh-sync-resource-split{flex:1;min-height:0;display:flex;gap:12px;}
 .dsh-sync-resource-list{width:248px;flex-shrink:0;min-height:0;overflow:auto;display:flex;flex-direction:column;gap:6px;padding-right:2px;scrollbar-width:thin;}
-.dsh-sync-resource-preview{flex:1;min-width:0;min-height:0;overflow:auto;border:1px solid var(--dsw-alias-border-l1);border-radius:var(--dsw-radius-md,10px);background:var(--dsw-alias-bg-layer-3,var(--dsw-alias-bg-base));padding:14px 16px;scrollbar-width:thin;}
+.dsh-sync-resource-preview{flex:1;min-width:0;min-height:0;overflow:auto;border:1px solid var(--dsw-alias-border-l1);border-radius:var(--dsw-radius-md,10px);background:var(--dsw-alias-bg-layer-3,var(--dsw-alias-bg-base));padding:14px 16px;scrollbar-width:thin;display:flex;flex-direction:column;}
+.dsh-sync-preview-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:6px;}
+.dsh-sync-preview-head h3{margin:0;}
+.dsh-sync-editor{flex:1;min-height:260px;width:100%;resize:none;border:0.5px solid var(--dsw-alias-border-l4,var(--dsw-alias-border-l2));border-radius:var(--dsw-radius-md,8px);background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-primary);font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:12px;line-height:1.65;padding:10px 12px;outline:none;}
+.dsh-sync-editor:focus{border-color:var(--dsw-alias-label-primary);}
+.dsh-sync-mem-toggle{appearance:none;border:0.5px solid var(--dsw-alias-border-l3,var(--dsw-alias-border-l2));background:transparent;color:var(--dsw-alias-label-secondary);border-radius:999px;font-size:10px;line-height:1.5;padding:1px 7px;cursor:pointer;font-family:inherit;white-space:nowrap;transition:background .12s ease,border-color .12s ease,color .12s ease;}
+.dsh-sync-mem-toggle:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary);}
+.dsh-sync-mem-toggle.on{background:color-mix(in srgb,var(--dsw-alias-state-success-primary) 13%,transparent);border-color:color-mix(in srgb,var(--dsw-alias-state-success-primary) 34%,transparent);color:var(--dsw-alias-label-primary);font-weight:500;}
 .dsh-sync-resource-preview h3{margin:0 0 6px;font-size:13.5px;font-weight:600;word-break:break-all;}
 .dsh-sync-resource-preview .meta{font-size:11px;color:var(--dsw-alias-label-secondary);margin-bottom:10px;display:flex;gap:6px;flex-wrap:wrap;align-items:center;}
 .dsh-sync-resource-preview pre{margin:0;white-space:pre-wrap;word-break:break-word;overflow-wrap:anywhere;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:11.5px;line-height:1.65;color:var(--dsw-alias-label-primary);}
@@ -714,6 +721,10 @@ window.__ModuleLoader__.load({
   background: var(--dsw-alias-bg-layer-3, var(--dsw-alias-bg-base));
   font-size: 12px; flex-wrap: wrap;
 }
+.dsh-sync-prefs-card.clickable { cursor: pointer; transition: background .12s ease, border-color .12s ease; }
+.dsh-sync-prefs-card.clickable:hover { background: var(--dsw-alias-interactive-bg-hover); }
+.dsh-sync-prefs-card.active { border-color: color-mix(in srgb, var(--dsw-alias-label-primary) 28%, var(--dsw-alias-border-l1)); background: var(--dsw-specific-sidebar-nav-item-active); }
+.dsh-sync-prefs-card-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; flex-shrink: 0; }
 .dsh-sync-prefs-card-info { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
 .dsh-sync-prefs-card-title { font-weight: 600; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .dsh-sync-prefs-card-meta { color: var(--dsw-alias-label-secondary, #6b7280); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -1511,6 +1522,7 @@ window.__ModuleLoader__.load({
       const [notice, setNotice] = useState(null);
       const [memoryForm, setMemoryForm] = useState({ open: false, title: '', content: '' });
       const [memoryPreview, setMemoryPreview] = useState(null);
+      const [editingDoc, setEditingDoc] = useState(null);
       const [skillQuery, setSkillQuery] = useState('');
       const [skillPreview, setSkillPreview] = useState(null);
       const [scheduleForm, setScheduleForm] = useState({ open: false, folderKey: '', title: '', prompt: '', kind: 'daily', time: '09:00', everySeconds: 3600, afterSeconds: 3600 });
@@ -1671,9 +1683,87 @@ window.__ModuleLoader__.load({
 
       async function openMemory(item) {
         try {
+          setEditingDoc(null);
           const payload = await api('/resource?kind=memory&path=' + encodeURIComponent(item.path));
           setMemoryPreview(payload);
         } catch (error) { showNotice(error.message || String(error), 'error'); }
+      }
+
+      async function openGlobalInstructions(startEdit) {
+        try {
+          const payload = await api('/resource?kind=instructions');
+          setMemoryPreview(payload);
+          if (startEdit) {
+            setEditingDoc({
+              kind: 'instructions',
+              path: payload.path || '~/.dsh/AGENTS.md',
+              content: payload.content || '',
+              originalContent: payload.content || '',
+            });
+          } else {
+            setEditingDoc(null);
+          }
+        } catch (error) { showNotice(error.message || String(error), 'error'); }
+      }
+
+      async function saveEditingDoc() {
+        if (!editingDoc) return;
+        if (!String(editingDoc.content || '').trim()) {
+          showNotice(editingDoc.kind === 'instructions' ? '全局工作指令内容不能为空' : '共享记忆内容不能为空', 'error');
+          return;
+        }
+        setBusy('save-doc');
+        try {
+          if (editingDoc.kind === 'instructions') {
+            await api('/action', { method: 'POST', body: JSON.stringify({ action: 'save_global_instructions', content: editingDoc.content }) });
+            const next = await api('/resource?kind=instructions');
+            setMemoryPreview(next);
+            setEditingDoc(null);
+            await refreshState();
+            showNotice('全局工作指令已保存并同步（原文件已自动备份）', 'success');
+          } else {
+            await api('/action', { method: 'POST', body: JSON.stringify({ action: 'save_memory', path: editingDoc.path, content: editingDoc.content }) });
+            const next = await api('/resource?kind=memory&path=' + encodeURIComponent(editingDoc.path));
+            setMemoryPreview(next);
+            setEditingDoc(null);
+            await refreshState();
+            showNotice('共享记忆已保存并同步', 'success');
+          }
+        } catch (error) {
+          showNotice(error.message || String(error), 'error');
+        } finally {
+          setBusy('');
+        }
+      }
+
+      async function setMemoryOverride(path, mode) {
+        setBusy('mem-ov:' + path);
+        try {
+          await api('/action', { method: 'POST', body: JSON.stringify({ action: 'memory_override', path, mode }) });
+          await refreshState();
+          if (memoryPreview && memoryPreview.kind === 'memory' && memoryPreview.path === path) {
+            const next = await api('/resource?kind=memory&path=' + encodeURIComponent(path));
+            setMemoryPreview(next);
+          }
+          showNotice(mode === 'all' ? '已设为全平台同步并注入上下文' : (mode === 'local-only' ? '已设为仅来源主机注入' : (mode === 'off' ? '已关闭上下文注入' : '已恢复自动适配')), 'success');
+        } catch (error) {
+          showNotice(error.message || String(error), 'error');
+        } finally {
+          setBusy('');
+        }
+      }
+
+      async function syncAdaptableMemoriesNow() {
+        setBusy('sync-adaptable-mem');
+        try {
+          const res = await api('/action', { method: 'POST', body: JSON.stringify({ action: 'memory_sync_adaptable' }) });
+          await refreshState();
+          showNotice('已完成全平台自适应记忆扫描与同步（共 ' + (res && res.count ? res.count : 0) + ' 项）', 'success');
+        } catch (error) {
+          showNotice(error.message || String(error), 'error');
+        } finally {
+          setBusy('');
+        }
       }
 
       async function openSkill(item) {
@@ -1773,12 +1863,12 @@ window.__ModuleLoader__.load({
       if (!open) return null;
 
       const navItems = [
-        { id: 'memory', label: '记忆', count: snap && typeof snap.counts.memory === 'number' ? snap.counts.memory : null, onClick: () => { setResourceTab('memory'); setMemoryPreview(null); } },
-        { id: 'skills', label: '技能', count: snap && typeof snap.counts.skills === 'number' ? snap.counts.skills : null, onClick: () => { setResourceTab('skills'); setSkillPreview(null); } },
-        { id: 'schedules', label: '定时任务', count: snap && typeof snap.counts.schedules === 'number' ? snap.counts.schedules : null, onClick: () => { setResourceTab('schedules'); setSkillPreview(null); } },
-        { id: 'plugins', label: '插件', count: snap && typeof snap.counts.plugins === 'number' ? snap.counts.plugins : null, onClick: () => { setResourceTab('plugins'); setSkillPreview(null); } },
-        { id: 'models', label: '第三方模型', count: snap && typeof snap.counts.models === 'number' ? snap.counts.models : null, onClick: () => { setResourceTab('models'); setSkillPreview(null); } },
-        { id: 'nodes', label: '节点与配置', count: null, onClick: () => { setResourceTab('nodes'); setSkillPreview(null); setMemoryPreview(null); } },
+        { id: 'memory', label: '记忆', count: snap && typeof snap.counts.memory === 'number' ? snap.counts.memory : null, onClick: () => { setResourceTab('memory'); setMemoryPreview(null); setEditingDoc(null); } },
+        { id: 'skills', label: '技能', count: snap && typeof snap.counts.skills === 'number' ? snap.counts.skills : null, onClick: () => { setResourceTab('skills'); setSkillPreview(null); setEditingDoc(null); } },
+        { id: 'schedules', label: '定时任务', count: snap && typeof snap.counts.schedules === 'number' ? snap.counts.schedules : null, onClick: () => { setResourceTab('schedules'); setSkillPreview(null); setEditingDoc(null); } },
+        { id: 'plugins', label: '插件', count: snap && typeof snap.counts.plugins === 'number' ? snap.counts.plugins : null, onClick: () => { setResourceTab('plugins'); setSkillPreview(null); setEditingDoc(null); } },
+        { id: 'models', label: '第三方模型', count: snap && typeof snap.counts.models === 'number' ? snap.counts.models : null, onClick: () => { setResourceTab('models'); setSkillPreview(null); setEditingDoc(null); } },
+        { id: 'nodes', label: '节点与配置', count: null, onClick: () => { setResourceTab('nodes'); setSkillPreview(null); setMemoryPreview(null); setEditingDoc(null); } },
       ];
       const activeNav = navItems.find((x) => x.id === resourceTab) || navItems[0];
       const topoText = (() => {
@@ -1876,13 +1966,21 @@ window.__ModuleLoader__.load({
       const resourceContent = resourceTab === 'memory'
         ? h(React.Fragment, null,
           h('div', { className: 'dsh-sync-resource-toolbar' },
-            h('div', { className: 'hint' }, '共享记忆实时同步并注入两端上下文；主机专属记忆按 hosts/<主机>/ 隔离，不覆盖原生记忆。'),
-            h('button', { type: 'button', className: 'dsh-sync-btn small primary', onClick: () => setMemoryForm((v) => Object.assign({}, v, { open: !v.open })) }, memoryForm.open ? '收起' : '＋ 新增共享记忆')
+            h('div', { className: 'hint' }, '共享记忆与自适应记忆自动全平台同步并注入上下文；点击列表右侧按钮可切换单条记忆的同步范围。'),
+            h('div', { style: { display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' } },
+              h('button', { type: 'button', className: 'dsh-sync-btn small', disabled: busy === 'sync-adaptable-mem', onClick: syncAdaptableMemoriesNow }, busy === 'sync-adaptable-mem' ? '同步中…' : '同步自适应记忆'),
+              h('button', { type: 'button', className: 'dsh-sync-btn small primary', onClick: () => setMemoryForm((v) => Object.assign({}, v, { open: !v.open })) }, memoryForm.open ? '收起' : '＋ 新增共享记忆')
+            )
           ),
           (() => {
             const gi = (snap && snap.globalInstructions) || {};
             const giOn = !snap || !snap.config || snap.config.syncGlobalInstructions !== false;
-            return h('div', { className: 'dsh-sync-prefs-card' },
+            const giActive = Boolean(memoryPreview && memoryPreview.kind === 'instructions');
+            return h('div', {
+              className: 'dsh-sync-prefs-card clickable' + (giActive ? ' active' : ''),
+              title: '点击查看或编辑 ~/.dsh/AGENTS.md',
+              onClick: () => openGlobalInstructions(false),
+            },
               h('div', { className: 'dsh-sync-prefs-card-info' },
                 h('div', { className: 'dsh-sync-prefs-card-title' },
                   h('span', { className: 'dsh-sync-dot ' + (giOn && gi.exists ? 'ok' : (giOn ? 'warn' : '')) }),
@@ -1893,11 +1991,14 @@ window.__ModuleLoader__.load({
                   gi.exists ? (formatBytes(gi.size || 0) + (gi.updatedBy ? (' · 来源 ' + gi.updatedBy) : '') + (gi.mtimeMs ? (' · 更新 ' + formatTime(gi.mtimeMs)) : '')) : '本机尚无 AGENTS.md，同步覆盖前自动备份'
                 )
               ),
-              h('label', { className: 'dsh-sync-check', style: { margin: 0 } },
-                h('input', { type: 'checkbox', checked: giOn, onChange: (e) => toggleOrSyncGlobalInstructions(e.target.checked) }),
-                h('span', null, '启用')
-              ),
-              h('button', { type: 'button', className: 'dsh-sync-btn small', disabled: busy === 'sync-instr' || !giOn, onClick: () => toggleOrSyncGlobalInstructions(undefined) }, busy === 'sync-instr' ? '同步中…' : '立即同步')
+              h('div', { className: 'dsh-sync-prefs-card-actions', onClick: (e) => e.stopPropagation() },
+                h('button', { type: 'button', className: 'dsh-sync-btn small', onClick: () => openGlobalInstructions(true) }, '编辑'),
+                h('label', { className: 'dsh-sync-check', style: { margin: 0 } },
+                  h('input', { type: 'checkbox', checked: giOn, onChange: (e) => toggleOrSyncGlobalInstructions(e.target.checked) }),
+                  h('span', null, '启用')
+                ),
+                h('button', { type: 'button', className: 'dsh-sync-btn small', disabled: busy === 'sync-instr' || !giOn, onClick: () => toggleOrSyncGlobalInstructions(undefined) }, busy === 'sync-instr' ? '同步中…' : '立即同步')
+              )
             );
           })(),
           memoryForm.open ? h('div', { className: 'dsh-sync-form-card' },
@@ -1913,19 +2014,107 @@ window.__ModuleLoader__.load({
           h('div', { className: 'dsh-sync-resource-split' + (memoryPreview ? ' has-preview' : '') },
             h('div', { className: 'dsh-sync-resource-list' },
               memoryList.length === 0 ? h('div', { className: 'dsh-sync-empty' }, '暂无记忆文件') : null,
-              memoryList.map((item) => h('button', { key: item.path, type: 'button', className: 'dsh-sync-item' + (memoryPreview && memoryPreview.path === item.path ? ' active' : ''), onClick: () => openMemory(item) },
-                h('div', { className: 'dsh-sync-item-title' }, item.shared ? '共享记忆' : (item.hostId === (snap && snap.local.instanceId) ? '本机记忆' : '对端记忆'), h('span', { className: 'dsh-sync-badge ' + (item.shared ? 'shared' : '') }, item.shared ? '共享' : item.hostId)),
-                h('div', { className: 'dsh-sync-item-desc' }, item.path),
-                h('div', { className: 'dsh-sync-item-meta' }, h('span', null, formatBytes(item.size)), h('span', null, formatTime(item.updatedAt)), item.adaptation ? h('span', { className: 'dsh-sync-badge', title: item.adaptation.reason }, item.shared ? '全端注入' : item.adaptation.platformLabel) : null, item.shared ? h('span', { className: 'dsh-sync-badge warn' }, '实时同步') : null)
-              ))
+              memoryList.map((item) => {
+                const ad = item.adaptation || {};
+                const isCross = Boolean(item.shared || item.crossPlatform || ad.crossPlatform);
+                const isActive = Boolean(memoryPreview && memoryPreview.kind !== 'instructions' && memoryPreview.path === item.path);
+                const ovBusy = busy === 'mem-ov:' + item.path;
+                return h('div', {
+                  key: item.path,
+                  role: 'button',
+                  tabIndex: 0,
+                  className: 'dsh-sync-item' + (isActive ? ' active' : ''),
+                  onClick: () => openMemory(item),
+                  onKeyDown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openMemory(item); } },
+                },
+                  h('div', { className: 'dsh-sync-item-title' },
+                    item.shared ? '共享记忆' : (item.hostId === (snap && snap.local.instanceId) ? '本机记忆' : '对端记忆'),
+                    h('span', { className: 'dsh-sync-badge ' + (item.shared ? 'shared' : '') }, item.shared ? '共享' : item.hostId),
+                    !item.shared ? h('button', {
+                      type: 'button',
+                      className: 'dsh-sync-mem-toggle' + (isCross ? ' on' : ''),
+                      disabled: ovBusy,
+                      style: { marginLeft: 'auto' },
+                      title: isCross ? '点击切换为仅来源端注入' : '点击开启全平台同步并注入上下文',
+                      onClick: (e) => { e.stopPropagation(); setMemoryOverride(item.path, isCross ? 'local-only' : 'all'); },
+                    }, ovBusy ? '切换中…' : (isCross ? '✓ 全平台' : '仅来源端')) : null
+                  ),
+                  h('div', { className: 'dsh-sync-item-desc' }, item.path),
+                  h('div', { className: 'dsh-sync-item-meta' },
+                    h('span', null, formatBytes(item.size)),
+                    h('span', null, formatTime(item.updatedAt)),
+                    ad.badgeLabel ? h('span', { className: 'dsh-sync-badge' + (isCross ? ' shared' : (ad.mode === 'off' ? ' err' : '')), title: ad.reason }, ad.badgeLabel) : null
+                  )
+                );
+              })
             ),
             h('div', { className: 'dsh-sync-resource-preview' },
-              memoryPreview ? h(React.Fragment, null,
-                h('button', { type: 'button', className: 'dsh-sync-btn small ghost dsh-sync-mobile-back', onClick: () => setMemoryPreview(null) }, '← 返回列表'),
-                h('h3', null, memoryPreview.path),
-                h('div', { className: 'meta' }, h('span', { className: 'dsh-sync-badge host' }, memoryPreview.entry && memoryPreview.entry.shared ? '共享记忆' : (memoryPreview.entry ? memoryPreview.entry.hostId : '')), h('span', null, formatBytes(memoryPreview.entry && memoryPreview.entry.size)), memoryPreview.entry && memoryPreview.entry.shared ? h('button', { type: 'button', className: 'dsh-sync-btn danger small', onClick: () => deleteMemory(memoryPreview.path) }, '删除共享记忆') : null),
-                h('pre', null, memoryPreview.content || '（空文件）')
-              ) : h('div', { className: 'dsh-sync-empty' }, '选择左侧记忆文件查看内容。\n共享记忆由两端共同维护；对端专属记忆只读镜像。')
+              memoryPreview ? (() => {
+                const isInstr = memoryPreview.kind === 'instructions';
+                const canEdit = Boolean(isInstr || memoryPreview.editable || (memoryPreview.entry && memoryPreview.entry.shared));
+                const isEditingThis = Boolean(editingDoc && editingDoc.path === memoryPreview.path && ((isInstr && editingDoc.kind === 'instructions') || (!isInstr && editingDoc.kind === 'memory')));
+                const ad = memoryPreview.adaptation || {};
+                return h(React.Fragment, null,
+                  h('button', { type: 'button', className: 'dsh-sync-btn small ghost dsh-sync-mobile-back', style: { alignSelf: 'flex-start' }, onClick: () => { setEditingDoc(null); setMemoryPreview(null); } }, '← 返回列表'),
+                  h('div', { className: 'dsh-sync-preview-head' },
+                    h('h3', null, memoryPreview.path),
+                    canEdit ? (
+                      isEditingThis
+                        ? h('div', { style: { display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' } },
+                          h('span', { style: { fontSize: 11, color: 'var(--dsw-alias-label-secondary)', fontVariantNumeric: 'tabular-nums' } }, (editingDoc.content || '').length + ' 字'),
+                          h('button', { type: 'button', className: 'dsh-sync-btn small ghost', disabled: busy === 'save-doc', onClick: () => setEditingDoc(null) }, '取消'),
+                          h('button', { type: 'button', className: 'dsh-sync-btn small primary', disabled: busy === 'save-doc', onClick: saveEditingDoc }, busy === 'save-doc' ? '保存中…' : '保存并同步')
+                        )
+                        : h('button', {
+                          type: 'button',
+                          className: 'dsh-sync-btn small primary',
+                          onClick: () => setEditingDoc({
+                            kind: isInstr ? 'instructions' : 'memory',
+                            path: memoryPreview.path,
+                            content: memoryPreview.content || '',
+                            originalContent: memoryPreview.content || '',
+                          }),
+                        }, '编辑')
+                    ) : null
+                  ),
+                  h('div', { className: 'meta' },
+                    isInstr
+                      ? h('span', { className: 'dsh-sync-badge host' }, '全局工作指令')
+                      : h('span', { className: 'dsh-sync-badge host' }, memoryPreview.entry && memoryPreview.entry.shared ? '共享记忆' : (memoryPreview.entry ? memoryPreview.entry.hostId : '')),
+                    memoryPreview.entry && memoryPreview.entry.size ? h('span', null, formatBytes(memoryPreview.entry.size)) : null,
+                    isInstr && memoryPreview.entry && memoryPreview.entry.updatedBy ? h('span', null, '来源：' + memoryPreview.entry.updatedBy) : null,
+                    isInstr ? h('span', { className: 'dsh-sync-badge shared' }, '保存前自动备份') : null,
+                    !isInstr && ad.badgeLabel ? h('span', { className: 'dsh-sync-badge' + (ad.crossPlatform ? ' shared' : '') }, ad.badgeLabel) : null,
+                    !isInstr && !(memoryPreview.entry && memoryPreview.entry.shared)
+                      ? h('select', {
+                        className: 'dsh-sync-select',
+                        style: { width: 'auto', height: 24, fontSize: 11, padding: '1px 6px' },
+                        value: ad.overrideMode || 'auto',
+                        disabled: busy === 'mem-ov:' + memoryPreview.path,
+                        title: '设置此记忆的跨平台同步与上下文注入策略',
+                        onChange: (e) => setMemoryOverride(memoryPreview.path, e.target.value),
+                      },
+                        h('option', { value: 'auto' }, '自动适配'),
+                        h('option', { value: 'all' }, '全平台同步'),
+                        h('option', { value: 'local-only' }, '仅来源主机'),
+                        h('option', { value: 'off' }, '不注入上下文')
+                      )
+                      : null,
+                    !isInstr && !isEditingThis && memoryPreview.entry && memoryPreview.entry.shared
+                      ? h('button', { type: 'button', className: 'dsh-sync-btn danger small', onClick: () => deleteMemory(memoryPreview.path) }, '删除共享记忆')
+                      : null
+                  ),
+                  !isInstr && ad.reason ? h('div', { style: { fontSize: 11, color: 'var(--dsw-alias-label-secondary)', marginBottom: 8 } }, '适配说明：' + ad.reason) : null,
+                  isEditingThis
+                    ? h('textarea', {
+                      className: 'dsh-sync-editor',
+                      value: editingDoc.content,
+                      spellCheck: false,
+                      onChange: (e) => setEditingDoc((prev) => (prev ? Object.assign({}, prev, { content: e.target.value }) : prev)),
+                    })
+                    : h('pre', null, memoryPreview.content || '（空文件）')
+                );
+              })() : h('div', { className: 'dsh-sync-empty' }, '选择左侧「全局工作指令」或记忆文件查看/编辑内容。\n自适应记忆已自动全平台同步；可随时用按钮切换单条同步范围。')
             )
           )
         )

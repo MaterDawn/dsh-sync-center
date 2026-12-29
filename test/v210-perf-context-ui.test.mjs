@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import http from 'node:http';
 import { WebSocketServer } from '../vendor/ws/wrapper.mjs';
 import { SyncCenter } from '../lib/sync-center.js';
-import { compactEvent, resolveNodeBadgeLabels } from '../lib/util.js';
+import { compactEvent, detectMemoryAdaptation, resolveNodeBadgeLabels } from '../lib/util.js';
 
 function makeTmpHome(prefix) {
   return mkdtempSync(join(tmpdir(), `dsh-sync-v210-${prefix}-`));
@@ -276,6 +276,53 @@ try {
   assert.equal(cfgCenter.nodes.has('ghost'), false);
   assert.equal(cfgCenter.folders.has('ghost:ws9'), false);
   cfgCenter.dispose();
+
+  // 10. v2.2.0 adaptive memory classification, editable AGENTS.md & shared memory, memory_override
+  assert.equal(detectMemoryAdaptation({ path: 'hosts/pc/workbuddy-SOUL.md', hostId: 'pc', shared: false }, '# SOUL', {}, undefined, 'server').crossPlatform, true);
+  assert.equal(detectMemoryAdaptation({ path: 'hosts/pc/workbuddy-USER.md', hostId: 'pc', shared: false }, '# USER', {}, undefined, 'server').crossPlatform, true);
+  assert.equal(detectMemoryAdaptation({ path: 'hosts/pc/workbuddy-MEMORY.md', hostId: 'pc', shared: false }, '# MEMORY', {}, undefined, 'server').crossPlatform, true);
+  assert.equal(detectMemoryAdaptation({ path: 'hosts/server/wb2api-DOMAIN-NOTES.md', hostId: 'server', shared: false }, '# Workspace Memory', {}, undefined, 'pc').crossPlatform, true);
+  assert.equal(detectMemoryAdaptation({ path: 'hosts/pc/windows-local-reg.md', hostId: 'pc', shared: false }, 'regedit HKLM', {}, undefined, 'server').crossPlatform, false);
+  assert.equal(detectMemoryAdaptation({ path: 'hosts/pc/windows-local-reg.md', hostId: 'pc', shared: false }, 'regedit HKLM', { 'hosts/pc/windows-local-reg.md': 'all' }, undefined, 'server').crossPlatform, true);
+  assert.equal(detectMemoryAdaptation({ path: 'hosts/pc/workbuddy-SOUL.md', hostId: 'pc', shared: false }, '# SOUL', { 'hosts/pc/workbuddy-SOUL.md': 'local-only' }, undefined, 'server').injectOnThisHost, false);
+  assert.equal(detectMemoryAdaptation({ path: 'hosts/pc/workbuddy-SOUL.md', hostId: 'pc', shared: false }, '# SOUL', { 'hosts/pc/workbuddy-SOUL.md': 'off' }, undefined, 'pc').injectOnThisHost, false);
+
+  const memCenter = makeCenter(homeA, { instanceId: 'pc', role: 'node', displayName: 'PC' });
+  const memFrames = [];
+  memCenter.link.online = true;
+  memCenter.sendFrame = (f) => { memFrames.push(f); return true; };
+
+  writeFileSync(memCenter.globalInstructionsPath, '# Initial AGENTS\n', 'utf8');
+  await assert.rejects(() => memCenter.executeUiAction({ action: 'save_global_instructions', content: '   ' }));
+  const instrRes = await memCenter.executeUiAction({ action: 'save_global_instructions', content: '# Updated AGENTS\nhello world\n' });
+  assert.equal(instrRes.saved, true);
+  assert.equal(readFileSync(memCenter.globalInstructionsPath, 'utf8'), '# Updated AGENTS\nhello world\n');
+  assert.ok(memFrames.some((f) => f.type === 'instructions.put' && f.content.includes('Updated AGENTS')));
+  const instrPayload = memCenter.getResourcePayload('instructions', new URLSearchParams());
+  assert.equal(instrPayload.editable, true);
+  assert.ok(instrPayload.content.includes('Updated AGENTS'));
+
+  const sharedRel = 'shared/test-edit.md';
+  writeFileSync(join(memCenter.memoryDir, sharedRel), '# Old Shared\n', 'utf8');
+  memCenter.memoryIndex.set(sharedRel, { path: sharedRel, hostId: 'shared', shared: true, size: 13, updatedAt: Date.now(), hash: 'old' });
+  await assert.rejects(() => memCenter.executeUiAction({ action: 'save_memory', path: 'hosts/pc/not-shared.md', content: 'x' }));
+  const saveMemRes = await memCenter.executeUiAction({ action: 'save_memory', path: sharedRel, content: '# New Shared Content\n' });
+  assert.equal(saveMemRes.saved, true);
+  assert.equal(readFileSync(join(memCenter.memoryDir, sharedRel), 'utf8'), '# New Shared Content\n');
+  assert.ok(memCenter.memoryPromptText.includes('New Shared Content'));
+
+  const hostRel = 'hosts/server/wb2api-DOMAIN-NOTES.md';
+  const hostFull = join(memCenter.memoryDir, hostRel);
+  const { mkdirSync } = await import('node:fs');
+  mkdirSync(join(memCenter.memoryDir, 'hosts', 'server'), { recursive: true });
+  writeFileSync(hostFull, '# Workspace Memory\nadaptable note xyz\n', 'utf8');
+  memCenter.memoryIndex.set(hostRel, { path: hostRel, hostId: 'server', shared: false, size: 40, updatedAt: Date.now(), hash: 'h-adapt' });
+  memCenter.buildMemoryPrompt({ force: true });
+  assert.ok(memCenter.memoryPromptText.includes('adaptable note xyz'), 'adaptable memory must be auto-injected');
+  await memCenter.executeUiAction({ action: 'memory_override', path: hostRel, mode: 'local-only' });
+  assert.ok(!memCenter.memoryPromptText.includes('adaptable note xyz'), 'local-only override must stop remote injection');
+  assert.ok(memFrames.some((f) => f.type === 'memory.override' && f.path === hostRel && f.mode === 'local-only'));
+  memCenter.dispose();
 
   center.dispose();
   centerB.dispose();

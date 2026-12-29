@@ -2,6 +2,13 @@
 
 All notable changes to `dsh-sync-center` will be documented in this file.
 
+## [2.2.0] - 2026-12-29
+
+### Added
+- **Editable `~/.dsh/AGENTS.md` and shared memories**: click the `全局工作指令` card (or its `编辑` button) or any `shared/*.md` item to edit Markdown directly inside the Sync Center, with automatic rotating backups (keeps 3 newest) and instant cross-node broadcast.
+- **Adaptive cross-platform memory sync & controls**: added `detectMemoryAdaptation()` to automatically classify adaptable memories (`IDENTITY`, `SOUL`, `USER`, `MEMORY`, `DOMAIN-NOTES`, `*_memory.md`) as cross-platform and inject them into `buildMemoryPrompt()` (deduplicated by hash, default budget raised to `12000` chars). Added one-click `✓ 全平台 / 仅来源端` toggle buttons on memory list items, a 4-mode `<select>` (`自动适配` / `全平台同步` / `仅来源主机` / `不注入上下文`) in the preview pane, a `同步自适应记忆` toolbar button, and live `memory.override` sync across nodes.
+- **Offline node memory cleanup**: `remove_node` now removes orphaned `hosts/<nodeId>` memory entries alongside proxy workspaces.
+
 ## [2.1.3] - 2026-12-29
 
 ### Changed
