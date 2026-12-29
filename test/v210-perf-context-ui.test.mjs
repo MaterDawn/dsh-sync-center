@@ -231,6 +231,33 @@ try {
   ]);
   assert.equal(legacySingle.get('pc'), 'PC');
 
+  // 9. save_config updates local folder metadata, migrates instanceId cleanly, and remove_node cleans offline peers
+  const cfgCenter = makeCenter(homeA, { instanceId: 'server', role: 'hub', displayName: 'Linux 服务器' });
+  cfgCenter.folders.set('server:ws1', { key: 'server:ws1', hostId: 'server', workspaceId: 'ws1', title: '服务器任务', badgeLabel: '云端', badgeColor: 'blue', hostLabel: 'Linux 服务器' });
+  cfgCenter.sessions.set('sess-m1', { id: 'sess-m1', hostId: 'server', folderKey: 'server:ws1', hostLabel: 'Linux 服务器' });
+  await cfgCenter.executeUiAction({ action: 'save_config', role: 'hub', badgeLabel: '主控云', displayName: '主服务器', hubOrigin: 'http://example.invalid/dsh' });
+  assert.equal(cfgCenter.hubOrigin, '', 'hub must not keep hubOrigin');
+  assert.equal(cfgCenter.folders.get('server:ws1').badgeLabel, '主控云');
+  assert.equal(cfgCenter.folders.get('server:ws1').hostLabel, '主服务器');
+  assert.equal(cfgCenter.folders.size, 1);
+
+  await cfgCenter.executeUiAction({ action: 'save_config', instanceId: 'hub-main' });
+  assert.equal(cfgCenter.folders.has('server:ws1'), false, 'old folder key must be removed after instanceId migration');
+  assert.equal(cfgCenter.folders.get('hub-main:ws1').hostId, 'hub-main');
+  assert.equal(cfgCenter.sessions.get('sess-m1').hostId, 'hub-main');
+  assert.equal(cfgCenter.sessions.get('sess-m1').folderKey, 'hub-main:ws1');
+
+  cfgCenter.nodes.set('ghost', { instanceId: 'ghost', online: false });
+  cfgCenter.folders.set('ghost:ws9', { key: 'ghost:ws9', hostId: 'ghost', workspaceId: 'ws9', title: 'Ghost' });
+  cfgCenter.nodes.set('live-peer', { instanceId: 'live-peer', online: true });
+  await assert.rejects(() => cfgCenter.executeUiAction({ action: 'remove_node', instanceId: 'hub-main' }));
+  await assert.rejects(() => cfgCenter.executeUiAction({ action: 'remove_node', instanceId: 'live-peer' }));
+  const rmRes = await cfgCenter.executeUiAction({ action: 'remove_node', instanceId: 'ghost' });
+  assert.equal(rmRes.removed, true);
+  assert.equal(cfgCenter.nodes.has('ghost'), false);
+  assert.equal(cfgCenter.folders.has('ghost:ws9'), false);
+  cfgCenter.dispose();
+
   center.dispose();
   centerB.dispose();
   console.log('v210-perf-context-ui.test.mjs: PASS');

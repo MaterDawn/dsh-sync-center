@@ -1034,7 +1034,6 @@ window.__ModuleLoader__.load({
       const handleRoleChange = (nextRole) => {
         if (!form || nextRole === form.role) return;
         roleDraftsRef.current[form.role] = {
-          instanceId: form.instanceId,
           displayName: form.displayName,
           badgeLabel: form.badgeLabel,
           badgeColor: form.badgeColor,
@@ -1048,26 +1047,24 @@ window.__ModuleLoader__.load({
           setForm((prev) => (prev ? Object.assign({}, prev, { role: nextRole }, savedDraft) : prev));
           return;
         }
+        // Never silently overwrite instanceId when toggling role; preserve host identity!
         if (nextRole === 'node') {
-          const hasPc = Array.isArray(nodes) && nodes.some((n) => n && String(n.instanceId || '').toLowerCase() === 'pc');
-          const suggestId = hasPc && (!savedForm || savedForm.instanceId !== 'pc') ? 'pc2' : 'pc';
           setForm((prev) => (prev ? Object.assign({}, prev, {
             role: 'node',
-            instanceId: suggestId,
             displayName: (savedForm && savedForm.role === 'node' && savedForm.displayName) ? savedForm.displayName : 'PC 节点',
             badgeLabel: 'PC',
             badgeColor: 'teal',
             connectionMode: 'direct',
-            hubOrigin: prev.hubOrigin || prev.publicHubUrl || '',
+            hubOrigin: prev.hubOrigin || '',
           }) : prev));
         } else {
           setForm((prev) => (prev ? Object.assign({}, prev, {
             role: 'hub',
-            instanceId: 'server',
             displayName: (savedForm && savedForm.role === 'hub' && savedForm.displayName) ? savedForm.displayName : 'Linux 服务器',
             badgeLabel: '云端',
             badgeColor: 'blue',
-            publicHubUrl: prev.publicHubUrl || prev.hubOrigin || '',
+            hubOrigin: '',
+            publicHubUrl: prev.publicHubUrl || '',
           }) : prev));
         }
       };
@@ -1081,7 +1078,7 @@ window.__ModuleLoader__.load({
           badgeLabel: form.badgeLabel.trim(),
           badgeColor: form.badgeColor,
           connectionMode: form.connectionMode,
-          hubOrigin: form.hubOrigin.trim(),
+          hubOrigin: form.role === 'hub' ? '' : form.hubOrigin.trim(),
           publicHubUrl: form.publicHubUrl.trim(),
           lockWorkspaceFolders: Boolean(form.lockWorkspaceFolders),
           syncGlobalInstructions: Boolean(form.syncGlobalInstructions),
@@ -1194,13 +1191,29 @@ window.__ModuleLoader__.load({
         setForm((prev) => (prev ? Object.assign({}, prev, { [key]: value }) : prev));
         setSavedForm((prev) => (prev ? Object.assign({}, prev, { [key]: value }) : prev));
         try {
-          await api('/action', { method: 'POST', body: JSON.stringify(buildSaveBody({ [key]: value })) });
+          await api('/action', { method: 'POST', body: JSON.stringify({ action: 'save_config', [key]: value }) });
           report(label + (value ? '已开启并立即生效' : '已关闭并立即生效'), 'success');
           try { await syncStore.refreshState(); } catch (_) { /* ignore */ }
         } catch (err) {
           setForm((prev) => (prev ? Object.assign({}, prev, { [key]: prevVal }) : prev));
           setSavedForm((prev) => (prev ? Object.assign({}, prev, { [key]: prevVal }) : prev));
           report('保存失败：' + (err.message || String(err)), 'error');
+        }
+      };
+
+      const removeOfflineNode = async (node) => {
+        if (!node || !node.instanceId || node.isSelf || node.online) return;
+        setSaving('remove:' + node.instanceId);
+        try {
+          await api('/action', { method: 'POST', body: JSON.stringify({ action: 'remove_node', instanceId: node.instanceId }) });
+          report('已移除离线节点 ' + (node.displayName || node.instanceId) + ' 及其关联镜像文件夹', 'success');
+          await loadAll();
+          try { await syncStore.refreshState(); } catch (_) { /* ignore */ }
+          if (onSaved) await onSaved();
+        } catch (err) {
+          report('移除失败：' + (err.message || String(err)), 'error');
+        } finally {
+          setSaving('');
         }
       };
 
@@ -1292,6 +1305,11 @@ window.__ModuleLoader__.load({
               h('input', { className: 'dsh-sync-input', value: form.displayName, placeholder: '例如：家里 Windows 主机', onChange: (e) => patch('displayName', e.target.value) })
             )
           ),
+          savedForm && form.instanceId.trim() !== savedForm.instanceId
+            ? h('div', { style: { fontSize: 11.5, color: 'var(--dsw-alias-state-warn-primary)', padding: '6px 9px', borderRadius: 8, background: 'color-mix(in srgb,var(--dsw-alias-state-warn-primary) 10%,transparent)', border: '1px solid color-mix(in srgb,var(--dsw-alias-state-warn-primary) 30%,transparent)' } },
+              '⚠ 修改节点 ID 会改变本机身份标识；已有会话的主机建议保持原 ID 不变。'
+            )
+            : null,
           h('div', { className: 'dsh-sync-id-row2' },
             h('label', { className: 'dsh-sync-label' }, '文件夹角标文案（实时预览）',
               h('div', { style: { display: 'flex', gap: 8, alignItems: 'center' } },
@@ -1435,7 +1453,12 @@ window.__ModuleLoader__.load({
                     typeof n.sessionCount === 'number' ? h('span', null, n.sessionCount + ' 会话') : null,
                     n.online && uptimeMin > 0 ? h('span', null, '在线 ' + uptimeTxt) : null
                   ),
-                  h('div', { style: { fontSize: 10.5, color: 'var(--dsw-alias-label-secondary)', fontFamily: 'ui-monospace,SFMono-Regular,Consolas,monospace' } }, 'ID: ' + n.instanceId + (n.instanceId === form.instanceId ? '（本机）' : ''))
+                  h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 } },
+                    h('div', { style: { fontSize: 10.5, color: 'var(--dsw-alias-label-secondary)', fontFamily: 'ui-monospace,SFMono-Regular,Consolas,monospace' } }, 'ID: ' + n.instanceId + (n.instanceId === form.instanceId ? '（本机）' : '')),
+                    !n.isSelf && !n.online && n.instanceId !== form.instanceId
+                      ? h('button', { type: 'button', className: 'dsh-sync-btn small danger', disabled: saving === 'remove:' + n.instanceId, onClick: () => removeOfflineNode(n) }, saving === 'remove:' + n.instanceId ? '移除中…' : '移除')
+                      : null
+                  )
                 );
               })
             )
@@ -2371,17 +2394,24 @@ window.__ModuleLoader__.load({
         if (n && n.instanceId) nodeMap.set(n.instanceId, n);
       }
       if (snap && Array.isArray(snap.folders)) {
+        const scoreByTitle = new Map();
         for (const f of snap.folders) {
           if (!f || !f.title) continue;
           const key = String(f.title).replace(/\s+/g, '').toLowerCase();
           const ownerNode = nodeMap.get(f.hostId);
           const isLocal = Boolean(localId && f.hostId === localId);
+          const isOnline = Boolean(ownerNode && ownerNode.online);
+          const hasSessions = Boolean(ownerNode && Number(ownerNode.sessionCount || 0) > 0);
+          const score = (isLocal ? 4 : 0) + (isOnline ? 2 : 0) + (hasSessions ? 1 : 0);
+          const prevScore = scoreByTitle.has(key) ? scoreByTitle.get(key) : -1;
+          if (score < prevScore) continue;
           const rawFBadge = String(f.badgeLabel || '').trim();
           const isGenericFBadge = !rawFBadge || rawFBadge === '电脑' || /^pc$/i.test(rawFBadge);
           const baseLabel = (isGenericFBadge && clientBadgeMap.has(f.hostId))
             ? clientBadgeMap.get(f.hostId)
             : (rawFBadge || clientBadgeMap.get(f.hostId) || f.hostLabel || (ownerNode && ownerNode.displayName) || f.hostId || '');
           if (!baseLabel) continue;
+          scoreByTitle.set(key, score);
           const color = f.badgeColor || (ownerNode && ownerNode.badgeColor) || (ownerNode && ownerNode.role === 'hub' ? 'blue' : 'teal');
           titleMap.set(key, {
             label: baseLabel + (isLocal ? '·本机' : ''),

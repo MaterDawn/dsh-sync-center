@@ -2,6 +2,17 @@
 
 All notable changes to `dsh-sync-center` will be documented in this file.
 
+## [2.1.2] - 2026-12-29
+
+### Fixed
+- **Prevent accidental identity overwrite when toggling switches**: `toggleInstantPref` now sends only `{ action: 'save_config', [key]: value }` instead of the entire unsaved form draft.
+- **Stop role switch from mutating `instanceId` or setting Hub `hubOrigin`**: switching between `Hub` and `Node` now preserves `instanceId`, clears `hubOrigin` when configured as `Hub`, and warns if the user manually edits `instanceId`.
+- **Migrate local folders & sessions on `save_config` and notify peers**: changing `badgeLabel`, `displayName`, or `instanceId` updates local folder metadata, re-keys local folders/sessions on ID change (removing orphan `oldId` records), and broadcasts updated `hello` + `workspace.upsert` frames immediately.
+- **Prefer live/local folder on badge title collision**: `decorateWorkspaceFolders` now prioritizes local > online > non-empty folders so stale offline entries cannot override active badges.
+
+### Added
+- **Remove stale offline nodes**: added `remove_node` action and a `移除` button on offline remote node cards to clean up decommissioned nodes and their proxy folders.
+
 ## [2.1.1] - 2026-12-29
 
 ### Changed
