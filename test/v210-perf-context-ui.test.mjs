@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import http from 'node:http';
 import { WebSocketServer } from '../vendor/ws/wrapper.mjs';
 import { SyncCenter } from '../lib/sync-center.js';
-import { compactEvent, detectMemoryAdaptation, resolveNodeBadgeLabels } from '../lib/util.js';
+import { compactEvent, detectMemoryAdaptation, extractFirstTokenTime, resolveNodeBadgeLabels } from '../lib/util.js';
 
 function makeTmpHome(prefix) {
   return mkdtempSync(join(tmpdir(), `dsh-sync-v210-${prefix}-`));
@@ -381,6 +381,136 @@ try {
   assert.equal(errCenter.sessions.get(errSid).failed, false, 'next turn/start must clear failed');
   assert.equal(errCenter.sessions.get(errSid).lastError, '');
   errCenter.dispose();
+
+  // 12. v2.2.2 permission preset, compaction/command, request/context & first-token timing parity
+  const tBase = Date.now() - 20000;
+  const rawStream = [
+    { type: 'chunk', time: tBase + 100, chunk: { type: 'block-start', index: 0, blockType: 'text' } },
+    { type: 'text-chunks', time0: tBase + 500, index: 0, dt: [50], texts: ['', 'hi'] },
+  ];
+  assert.equal(extractFirstTokenTime(rawStream), tBase + 550);
+  const compAsst = compactEvent({
+    seq: 1,
+    time: tBase + 1500,
+    type: 'assistant/message',
+    data: { turn: 1, step: 1, stream: rawStream, message: { role: 'assistant', content: [{ type: 'text', text: 'hi' }] } },
+  });
+  assert.deepEqual(compAsst.data.stream, [{ type: 'text-chunks', time0: tBase + 550, index: 0, dt: [], texts: [' '] }]);
+  assert.equal(extractFirstTokenTime(compAsst.data.stream), tBase + 550);
+
+  const compCmdRun = compactEvent({ seq: 2, time: tBase, type: 'command/run', data: { commandId: 'cmd-1', name: 'compact', args: ' now', source: { kind: 'user' }, extra: 1 } });
+  assert.deepEqual(compCmdRun.data, { commandId: 'cmd-1', name: 'compact', args: ' now', source: { kind: 'user' } });
+  const compCmdDone = compactEvent({ seq: 3, time: tBase, type: 'command/done', data: { commandId: 'cmd-1', kind: 'success', text: 'ok', sourceEventSeq: 2 } });
+  assert.deepEqual(compCmdDone.data, { commandId: 'cmd-1', kind: 'success', text: 'ok' });
+  assert.equal('sourceEventSeq' in compCmdDone.data, false, 'sourceEventSeq must be stripped');
+  const compSummary = compactEvent({
+    seq: 4,
+    time: tBase,
+    type: 'compaction/summary',
+    data: { compactionId: 'cp-2', summary: 'huge text', rawOutput: [{ type: 'text', text: 'huge' }], shadowedSeqs: [1, 2, 3, 4], shadowedTokenCount: 1526342 },
+  });
+  assert.deepEqual(compSummary.data, { compactionId: 'cp-2', shadowedCount: 4, shadowedTokenCount: 1526342 });
+  const compReqCtx = compactEvent({
+    seq: 5,
+    time: tBase,
+    type: 'request/context',
+    data: { provider: 'wb2api', model: 'raccoon:sn-deepseek-v4-1-flash-1214', contextWindow: 512000, extra: true },
+  });
+  assert.deepEqual(compReqCtx.data, { provider: 'wb2api', model: 'raccoon:sn-deepseek-v4-1-flash-1214', contextWindow: 512000 });
+
+  const p2Center = makeCenter(homeA, { instanceId: 'pc', role: 'node', displayName: 'PC' });
+  const p2Sid = 'session-v222-1';
+  const p2Appended = [];
+  const p2PresetCalls = [];
+  let p2CurrentPreset = 'workspace-write';
+  const p2Sess = {
+    id: p2Sid,
+    seq: 0,
+    log: [],
+    projections: { values: {} },
+    snapshotEvents() { return this.log; },
+    append(type, data, opts) {
+      this.seq += 1;
+      const rec = { seq: this.seq, time: Date.now(), type, data, ...(opts || {}) };
+      this.log.push(rec);
+      p2Appended.push(rec);
+    },
+  };
+  p2Center.proxyWorkspacesByFolderKey.set('server:ws1', {
+    localWorkspaceId: 'local-ws1', localProxyPath: homeA, folderKey: 'server:ws1', hostId: 'server',
+  });
+  p2Center.ctx.workspaceRegistry.get = () => ({ id: 'local-ws1', path: homeA, title: '服务器任务', sessionIds: [p2Sid] });
+  p2Center.ctx.get = (name) => {
+    if (name === 'sessions') return { get: (id) => (id === p2Sid ? p2Sess : null) };
+    if (name === 'permissionPresets') {
+      return {
+        current: () => p2CurrentPreset,
+        async setPreset(req) {
+          p2PresetCalls.push(req);
+          p2CurrentPreset = req.preset;
+        },
+      };
+    }
+    return undefined;
+  };
+  p2Center.sessions.set(p2Sid, {
+    id: p2Sid, hostId: 'server', folderKey: 'server:ws1', cwd: homeA, blank: false, running: false,
+    permissionPreset: 'danger-full-access', lastSeq: 0, updatedAt: Date.now(),
+  });
+  p2Center.scheduleMaterializeRemoteSession = () => {};
+
+  const p2Events = [
+    { seq: 1, time: tBase + 100, type: 'request/context', data: { provider: 'wb2api', model: 'm1', contextWindow: 512000 } }, // outside open turn -> must be ignored
+    { seq: 2, time: tBase + 200, type: 'turn/start', data: { turn: 1 } },
+    { seq: 3, time: tBase + 300, type: 'compaction/start', data: { compactionId: 'c-abort', turn: 1 } },
+    { seq: 4, time: tBase + 400, type: 'compaction/end', data: { compactionId: 'c-abort', turn: 1, error: 'Request aborted' } },
+    { seq: 5, time: tBase + 500, type: 'compaction/start', data: { compactionId: 'c-ok', turn: 1 } },
+    { seq: 6, time: tBase + 600, type: 'compaction/summary', data: { compactionId: 'c-ok', shadowedCount: 4407, shadowedTokenCount: 1526342 } },
+    { seq: 7, time: tBase + 700, type: 'compaction/end', data: { compactionId: 'c-ok', turn: 1 } },
+    { seq: 8, time: tBase + 800, type: 'command/run', data: { commandId: 'manual-1', name: 'compact', source: { kind: 'user' } } },
+    { seq: 9, time: tBase + 850, type: 'command/run', data: { commandId: 'manual-1', name: 'compact', source: { kind: 'user' } } }, // dup -> must be ignored
+    { seq: 10, time: tBase + 900, type: 'command/done', data: { commandId: 'manual-1', kind: 'success', text: 'done' } },
+    { seq: 11, time: tBase + 950, type: 'step/start', data: { turn: 1, step: 1 } },
+    { seq: 12, time: tBase + 1000, type: 'request/context', data: { provider: 'wb2api', model: 'm1', contextWindow: 512000 } },
+    { seq: 13, time: tBase + 1800, type: 'assistant/message', data: { turn: 1, step: 1, stream: [{ type: 'text-chunks', time0: tBase + 1200, index: 0, dt: [], texts: [' '] }], message: { role: 'assistant', content: [{ type: 'text', text: 'hello' }] } } },
+    { seq: 14, time: tBase + 1900, type: 'step/end', data: { turn: 1, step: 1 } },
+    { seq: 15, time: tBase + 2000, type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } },
+  ];
+  for (const ev of p2Events) {
+    p2Center.handleRemoteSessionEvent({ sessionId: p2Sid, event: ev });
+  }
+  await p2Center._materializeRemoteSessionInner(p2Sid);
+
+  const cmdRuns = p2Appended.filter((e) => e.type === 'command/run');
+  const cmdDones = p2Appended.filter((e) => e.type === 'command/done');
+  assert.equal(cmdRuns.length, 3, 'two synthetic compactions + one deduplicated manual command');
+  assert.equal(new Set(cmdRuns.map((e) => e.data.commandId)).size, 3, 'no duplicate commandIds');
+  assert.equal(cmdDones.length, 3);
+  assert.equal(cmdDones.find((e) => e.data.commandId === 'sync-compact-c-abort')?.kind ?? cmdDones.find((e) => e.data.commandId === 'sync-compact-c-abort')?.data?.kind, 'error');
+  assert.equal(cmdDones.find((e) => e.data.commandId === 'sync-compact-c-abort')?.data?.text, 'Request aborted');
+  assert.ok(cmdDones.find((e) => e.data.commandId === 'sync-compact-c-ok')?.data?.text.includes('4407'));
+  assert.ok(cmdDones.find((e) => e.data.commandId === 'sync-compact-c-ok')?.data?.text.includes('1526342'));
+
+  const reqCtxs = p2Appended.filter((e) => e.type === 'request/context');
+  assert.equal(reqCtxs.length, 1, 'request/context outside open turn must be skipped');
+  assert.equal(reqCtxs[0].data.contextWindow, 512000);
+
+  const asstEv = p2Appended.find((e) => e.type === 'assistant/message');
+  const stepEndEv = p2Appended.find((e) => e.type === 'step/end');
+  assert.equal(asstEv.time, tBase + 1800, 'assistant/message must preserve original ev.time');
+  assert.equal(stepEndEv.time, tBase + 1900, 'step/end must preserve original ev.time');
+  assert.equal(extractFirstTokenTime(asstEv.data.stream), tBase + 1200);
+
+  assert.equal(p2PresetCalls.length, 1, 'permission preset must align on mirror');
+  assert.equal(p2PresetCalls[0].preset, 'danger-full-access');
+  assert.equal(p2PresetCalls[0]._dshSyncBypass, true);
+
+  // Also verify early-return path (hasNewEvents === false) still aligns permissionPreset
+  p2CurrentPreset = 'workspace-write';
+  await p2Center._materializeRemoteSessionInner(p2Sid);
+  assert.equal(p2PresetCalls.length, 2, 'early-return mirror sync must still align permissionPreset');
+  assert.equal(p2PresetCalls[1].preset, 'danger-full-access');
+  p2Center.dispose();
 
   center.dispose();
   centerB.dispose();

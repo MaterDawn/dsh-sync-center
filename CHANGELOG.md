@@ -2,6 +2,13 @@
 
 All notable changes to `dsh-sync-center` will be documented in this file.
 
+## [2.2.2] - 2026-12-29
+
+### Fixed
+- **Permission preset parity (`完全权限` / `工作区内修改`)**: tracked and synced `summary.permissionPreset` across owning and mirror hosts, broadcast `session.upsert` on `permission/preset`, and added `findPermissionPresetInEvents` + `ensureMirrorPermissionPreset` (invoked on both early-return and end-of-replay paths in `_materializeRemoteSessionInner` using `_dshSyncBypass: true`).
+- **Compaction & slash-command sync**: added `command/run`, `command/done`, `compaction/start`, `compaction/summary`, and `compaction/end` to `KEEP_EVENT_TYPES` and `compactEvent` (stripping heavy `summary`/`rawOutput`/`shadowedSeqs` down to counts). Replayed `command/run` + `command/done` verbatim (deduplicating `commandId` and omitting unmapped `sourceEventSeq`), and safely projected auto-compactions into log-only `command/run` + `command/done` events without risking `SessionFormatError` on local `shadowedSeqs`.
+- **Footer stats & context occupancy ring parity**: added `request/context` (`{ provider, model, contextWindow }`) sync (replayed strictly inside an open turn, plus lazy injection before `assistant/message` when missing), added `extractFirstTokenTime()` to preserve a single lightweight `text-chunks` first-token timestamp in `assistant/message.data.stream` for accurate `tok/s`, and preserved original `ev.time` on `assistant/message`, `tool/call`, `tool/result`, `step/end`, `command/*`, `request/context`, and metadata events (widening future clock-skew tolerance to 60s).
+
 ## [2.2.1] - 2026-12-29
 
 ### Fixed
