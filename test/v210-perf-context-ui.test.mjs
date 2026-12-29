@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import http from 'node:http';
 import { WebSocketServer } from '../vendor/ws/wrapper.mjs';
 import { SyncCenter } from '../lib/sync-center.js';
-import { compactEvent } from '../lib/util.js';
+import { compactEvent, resolveNodeBadgeLabels } from '../lib/util.js';
 
 function makeTmpHome(prefix) {
   return mkdtempSync(join(tmpdir(), `dsh-sync-v210-${prefix}-`));
@@ -206,6 +206,30 @@ try {
     wss.close();
     await new Promise((r) => server.close(r));
   }
+
+  // 8. resolveNodeBadgeLabels: single PC -> PC, multiple PCs -> PC1/PC2, legacy 电脑 normalized, custom preserved
+  const singlePc = resolveNodeBadgeLabels([
+    { instanceId: 'server', role: 'hub', badgeLabel: '云端', displayName: 'Linux 服务器' },
+    { instanceId: 'pc', role: 'node', badgeLabel: 'PC', displayName: 'Windows 本机' },
+  ]);
+  assert.equal(singlePc.get('server'), '云端');
+  assert.equal(singlePc.get('pc'), 'PC');
+
+  const multiPc = resolveNodeBadgeLabels([
+    { instanceId: 'server', role: 'hub', badgeLabel: '云端', displayName: 'Linux 服务器' },
+    { instanceId: 'office-pc', role: 'node', badgeLabel: '电脑', displayName: '办公室主机' },
+    { instanceId: 'home-pc', role: 'node', badgeLabel: 'PC', displayName: '家里主机' },
+    { instanceId: 'macbook', role: 'node', badgeLabel: '家里Mac', displayName: 'MacBook' },
+  ]);
+  assert.equal(multiPc.get('server'), '云端');
+  assert.equal(multiPc.get('home-pc'), 'PC1');
+  assert.equal(multiPc.get('office-pc'), 'PC2');
+  assert.equal(multiPc.get('macbook'), '家里Mac');
+
+  const legacySingle = resolveNodeBadgeLabels([
+    { instanceId: 'pc', role: 'node', badgeLabel: '电脑', displayName: 'Windows 本机' },
+  ]);
+  assert.equal(legacySingle.get('pc'), 'PC');
 
   center.dispose();
   centerB.dispose();

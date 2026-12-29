@@ -2,6 +2,19 @@
 
 All notable changes to `dsh-sync-center` will be documented in this file.
 
+## [2.1.1] - 2026-12-29
+
+### Changed
+- **Native DSH Settings modal redesign**: rebuilt the Sync Center overlay to match DSH's native `SettingsRoot` / `Modal` design system (`920×740` centered 2-column CSS Grid with `204px` left navigation rail, crisp 16×16 outline SVG icons, `--dsh-frame-overlay-top` titlebar clearance with separate `.dsh-sync-mask` scrim, live status/RTT/topology/`立即同步` in the rail footer, minimal `54px` right header with native `28×28` close icon, full-width right content cards eliminating empty space, monochrome primary buttons, and responsive `< 768px` horizontal navigation strip).
+- **Plugin description wrapping**: removed clipping on plugin cards by allowing full wrapped display (`overflow-wrap: anywhere`) inside `.dsh-sync-schedule`.
+- **Automatic `PC` badge label & numbering**: standardized default desktop badge labels from `电脑` to uppercase `PC` via `resolveNodeBadgeLabels()`, automatically numbering multiple PC nodes deterministically as `PC1`, `PC2`, ... across node cards and folder badges while preserving custom labels.
+- **Role-switch draft follow**: switching between Hub and Node in `节点与配置` now remembers per-role drafts and updates identity/endpoint defaults automatically without losing previous edits.
+- **Official-matching sidebar trigger**: aligned the `同步中心` sidebar footer button geometry, hover fill, and active background with native DSH sidebar items, placing the live status dot neatly on the right.
+- **Mobile master-detail & status footer**: on viewports `<= 767px`, `记忆` and `技能` switch cleanly between full-height list and preview (with `← 返回列表`), hiding the redundant modal header title to prevent truncation and anchoring a compact status/sync footer bar at the bottom.
+
+### Fixed
+- **npm plugin `engines.dsh` hash propagation**: included `pkgMeta.engines.dsh` in npm plugin hashing in `lib/sync-center.js` so local `engines.dsh` compatibility adjustments immediately propagate across nodes.
+
 ## [2.1.0] - 2026-12-29
 
 ### Added
