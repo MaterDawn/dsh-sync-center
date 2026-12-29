@@ -64,7 +64,9 @@ flowchart LR
 | **交互弹窗与侧边栏状态同步** | 双向实时同步提问（`ask_user_question`）与审批（`approval`）弹窗，并通过 `uiSession.registerPendingInteraction()` 原生点亮左侧「待回答 / 待审批 / 计划待审」。 |
 | **运行模式、已读状态与排序** | 同步会话 `agentPreset`（标准模式 / PTC 模式）、已读/未读/失败标记（历史回放不误报未读）、取消归档与批量归档、拖拽顺序、置顶顺序及子代理运行数。 |
 | **全局 `AGENTS.md` 与默认/辅助模型** | 可开关同步 `~/.dsh/AGENTS.md`（空内容保护 + 覆盖前自动保留 3 份备份）及全局默认模型 / 辅助模型偏好。 |
-| **全 UI 可视化配置** | 集成到 **插件 → 设置** 与同步中心 **节点与配置** 标签页，支持一键生成 Token、小眼睛查看/复制、一键复制子节点接入参数与本地文件夹重命名。 |
+| **上下文注入与实时思考** | 原位同步 `~/.dsh/AGENTS.md`、`runtime-context`、`time-context`、`session-reference`、`skill-invocation` 及 `developer/message`，并在简略状态栏实时显示 `思考 · ...` 摘要。 |
+| **高效连通引擎（v2.1.0）** | SSE 持久推送（`/dsh-sync/api/stream`，自动降级 `/events`）、50ms 流帧微批合并、`> 4 KB` 自适应 gzip 压缩、分区 digest 增量握手、心跳 RTT（ms）、分离脏标记落盘及 `useSyncStore(selector)` 细粒度订阅。 |
+| **全 UI 可视化配置** | 集成到 **插件 → 设置** 与同步中心 **节点与配置** 标签页，配备吸底未保存提示条、开关项即时生效、一键「测试连通」、HTTPS/WSS 安全提示、节点 RTT/版本/在线时长卡片、小眼睛查看/复制 Token 及一键复制子节点参数。 |
 
 ---
 

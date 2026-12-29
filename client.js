@@ -276,14 +276,65 @@ window.__ModuleLoader__.load({
         this.stopped = false;
         const abort = new AbortController();
         this.abort = abort;
+        const consumeSse = async () => {
+          const url = API_BASE + '/stream?cursor=' + encodeURIComponent(this.cursor);
+          const resp = await fetch(url, { credentials: 'same-origin', headers: { Accept: 'text/event-stream' }, signal: abort.signal });
+          if (!resp.ok || !resp.body || typeof resp.body.getReader !== 'function') {
+            throw new Error('SSE_UNAVAILABLE_' + resp.status);
+          }
+          const ct = String(resp.headers.get('content-type') || '');
+          if (!ct.includes('text/event-stream')) {
+            throw new Error('SSE_BAD_CONTENT_TYPE');
+          }
+          const reader = resp.body.getReader();
+          const decoder = new TextDecoder();
+          let buf = '';
+          while (!this.stopped) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            buf += decoder.decode(value, { stream: true });
+            let idx;
+            while ((idx = buf.indexOf('\n\n')) >= 0) {
+              const block = buf.slice(0, idx);
+              buf = buf.slice(idx + 2);
+              const lines = block.split(/\r?\n/);
+              for (const line of lines) {
+                if (!line.startsWith('data:')) continue;
+                const raw = line.slice(5).trim();
+                if (!raw) continue;
+                let ev;
+                try { ev = JSON.parse(raw); } catch (_) { continue; }
+                if (ev && ev.reset) {
+                  const st = await this.refreshState();
+                  if (st) this.cursor = st.uiCursor || 0;
+                  continue;
+                }
+                if (ev && typeof ev.seq === 'number') this.cursor = ev.seq;
+                this.handleEvent(ev);
+              }
+            }
+          }
+        };
         const loop = async () => {
           await sleep(250);
           if (this.stopped) return;
           const state = await this.refreshState();
           if (this.stopped) return;
           this.cursor = state ? (state.uiCursor || 0) : 0;
-          await sleep(500);
+          await sleep(300);
+          let sseFailures = 0;
           while (!this.stopped) {
+            if (sseFailures < 3) {
+              try {
+                await consumeSse();
+                sseFailures = 0;
+                if (!this.stopped) await sleep(600);
+                continue;
+              } catch (error) {
+                if (this.stopped || (error && error.name === 'AbortError')) break;
+                sseFailures += 1;
+              }
+            }
             try {
               const result = await api('/events?cursor=' + encodeURIComponent(this.cursor) + '&timeout=18000', { signal: abort.signal });
               if (this.stopped) break;
@@ -294,9 +345,10 @@ window.__ModuleLoader__.load({
               }
               if (typeof result.cursor === 'number') this.cursor = result.cursor;
               for (const ev of result.events || []) this.handleEvent(ev);
+              sseFailures = 0;
             } catch (error) {
               if (this.stopped || (error && error.name === 'AbortError')) break;
-              await sleep(1800);
+              await sleep(1600);
             }
           }
         };
@@ -310,14 +362,30 @@ window.__ModuleLoader__.load({
       },
     };
 
-    function useSyncStore() {
+    function useSyncStore(selector) {
+      const selectorRef = useRef(selector);
+      selectorRef.current = selector;
+      const lastRef = useRef(selector ? selector(syncStore.getView()) : syncStore.getView());
       const [, setTick] = useState(0);
       useEffect(() => {
         ensureStyle();
         syncStore.start();
-        return syncStore.subscribe(() => setTick((n) => n + 1));
+        return syncStore.subscribe(() => {
+          const view = syncStore.getView();
+          const fn = selectorRef.current;
+          if (!fn) {
+            lastRef.current = view;
+            setTick((n) => n + 1);
+            return;
+          }
+          const next = fn(view);
+          if (!Object.is(lastRef.current, next)) {
+            lastRef.current = next;
+            setTick((n) => n + 1);
+          }
+        });
       }, []);
-      return syncStore.getView();
+      return selector ? selector(syncStore.getView()) : syncStore.getView();
     }
 
     function resolveProxyForSession(ctx, sessionId, storeView) {
@@ -365,17 +433,17 @@ window.__ModuleLoader__.load({
 
     const CSS = `
 .dsh-sync-overlay{position:fixed;inset:0;z-index:9000;display:flex;align-items:center;justify-content:center;padding:16px;box-sizing:border-box;background:color-mix(in srgb,var(--dsw-alias-label-primary) 34%,transparent);backdrop-filter:blur(3px);pointer-events:auto;color:var(--dsw-alias-label-primary);font-family:inherit;}
-.dsh-sync-panel{width:min(1240px,100%);height:min(900px,calc(100vh - 32px));display:flex;flex-direction:column;overflow:hidden;background:var(--dsw-alias-bg-base);border:1px solid var(--dsw-alias-border-l2);border-radius:18px;box-shadow:0 24px 80px color-mix(in srgb,var(--dsw-alias-label-primary) 28%,transparent);outline:none;}
+.dsh-sync-panel{width:min(1260px,100%);height:min(900px,calc(100vh - 28px));display:flex;flex-direction:column;overflow:hidden;background:var(--dsw-alias-bg-base);border:1px solid color-mix(in srgb,var(--dsw-alias-border-l2) 85%,transparent);border-radius:16px;box-shadow:0 28px 90px rgba(0,0,0,.22),0 4px 16px rgba(0,0,0,.08);outline:none;}
 .dsh-sync-panel *{box-sizing:border-box;}
 .dsh-sync-panel button,.dsh-sync-trigger{font-family:inherit;}
 .dsh-sync-panel button:focus-visible,.dsh-sync-panel input:focus-visible,.dsh-sync-panel textarea:focus-visible,.dsh-sync-panel select:focus-visible,.dsh-sync-trigger:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:1px;}
-.dsh-sync-header{padding:14px 18px 0;background:var(--dsw-alias-bg-layer-1);border-bottom:1px solid var(--dsw-alias-border-l1);flex-shrink:0;}
-.dsh-sync-head-row{display:flex;align-items:center;gap:12px;min-height:44px;}
-.dsh-sync-brand{display:flex;align-items:center;gap:10px;min-width:0;flex:1;}
-.dsh-sync-brand-icon{width:34px;height:34px;border-radius:10px;background:color-mix(in srgb,var(--dsw-alias-brand-primary) 14%,var(--dsw-alias-bg-base));display:flex;align-items:center;justify-content:center;flex-shrink:0;}
-.dsh-sync-title{font-size:17px;font-weight:650;line-height:1.25;letter-spacing:.01em;}
-.dsh-sync-subtitle{font-size:12px;color:var(--dsw-alias-label-secondary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:1px;}
-.dsh-sync-head-actions{display:flex;align-items:center;gap:8px;flex-shrink:0;}
+.dsh-sync-header{padding:14px 20px 0;background:linear-gradient(180deg,color-mix(in srgb,var(--dsw-alias-brand-primary) 4%,var(--dsw-alias-bg-layer-1)) 0%,var(--dsw-alias-bg-layer-1) 100%);border-bottom:1px solid var(--dsw-alias-border-l1);flex-shrink:0;overflow:hidden;}
+.dsh-sync-head-row{display:flex;align-items:center;gap:12px;min-height:44px;min-width:0;}
+.dsh-sync-brand{display:flex;align-items:center;gap:11px;min-width:0;flex:1;overflow:hidden;}
+.dsh-sync-brand-icon{width:36px;height:36px;border-radius:11px;background:linear-gradient(135deg,color-mix(in srgb,var(--dsw-alias-brand-primary) 20%,var(--dsw-alias-bg-base)),color-mix(in srgb,var(--dsw-alias-brand-primary) 8%,var(--dsw-alias-bg-base)));border:1px solid color-mix(in srgb,var(--dsw-alias-brand-primary) 18%,transparent);display:flex;align-items:center;justify-content:center;flex-shrink:0;box-shadow:0 2px 8px color-mix(in srgb,var(--dsw-alias-brand-primary) 12%,transparent);}
+.dsh-sync-title{font-size:16.5px;font-weight:700;line-height:1.25;letter-spacing:-.01em;}
+.dsh-sync-subtitle{font-size:12px;color:var(--dsw-alias-label-secondary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:2px;}
+.dsh-sync-head-actions{display:flex;align-items:center;gap:8px;flex-shrink:0;max-width:58%;}
 .dsh-sync-status{display:inline-flex;align-items:center;gap:6px;padding:4px 9px;border-radius:999px;border:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-base);font-size:12px;color:var(--dsw-alias-label-secondary);white-space:nowrap;}
 .dsh-sync-dot{width:7px;height:7px;border-radius:50%;background:var(--dsw-alias-state-idle-primary);flex-shrink:0;}
 .dsh-sync-dot.ok{background:var(--dsw-alias-state-success-primary);}
@@ -393,12 +461,14 @@ window.__ModuleLoader__.load({
 .dsh-sync-btn.small{min-height:26px;padding:3px 8px;font-size:11px;}
 .dsh-sync-icon-btn{width:30px;height:30px;padding:0;border-radius:8px;border:1px solid transparent;background:transparent;color:var(--dsw-alias-label-secondary);display:inline-flex;align-items:center;justify-content:center;cursor:pointer;}
 .dsh-sync-icon-btn:hover{background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-primary);}
-.dsh-sync-tabs{display:flex;align-items:center;gap:4px;margin-top:10px;justify-content:space-between;}
-.dsh-sync-tab-group{display:flex;align-items:center;gap:2px;}
-.dsh-sync-tab{appearance:none;border:0;background:transparent;color:var(--dsw-alias-label-secondary);font-size:13px;padding:8px 11px;border-radius:8px 8px 0 0;cursor:pointer;border-bottom:2px solid transparent;margin-bottom:-1px;}
-.dsh-sync-tab:hover{color:var(--dsw-alias-label-primary);}
-.dsh-sync-tab.active{color:var(--dsw-alias-label-primary);font-weight:600;border-bottom-color:var(--dsw-alias-brand-primary);}
-.dsh-sync-mini-stats{display:flex;align-items:center;gap:10px;font-size:11px;color:var(--dsw-alias-label-secondary);padding-bottom:6px;flex-wrap:wrap;}
+.dsh-sync-tabs{display:flex;align-items:center;gap:12px;margin-top:10px;justify-content:space-between;min-width:0;overflow:hidden;}
+.dsh-sync-tab-group{display:flex;align-items:center;gap:2px;min-width:0;overflow-x:auto;scrollbar-width:none;flex-shrink:1;}
+.dsh-sync-tab-group::-webkit-scrollbar{display:none;}
+.dsh-sync-tab{appearance:none;border:0;background:transparent;color:var(--dsw-alias-label-secondary);font-size:13px;padding:8px 11px;border-radius:8px 8px 0 0;cursor:pointer;border-bottom:2px solid transparent;margin-bottom:-1px;white-space:nowrap;flex-shrink:0;transition:color .14s ease,background .14s ease;}
+.dsh-sync-tab:hover{color:var(--dsw-alias-label-primary);background:color-mix(in srgb,var(--dsw-alias-label-primary) 4%,transparent);}
+.dsh-sync-tab.active{color:var(--dsw-alias-label-primary);font-weight:650;border-bottom-color:var(--dsw-alias-brand-primary);}
+.dsh-sync-mini-stats{display:flex;align-items:center;gap:8px;font-size:11px;color:var(--dsw-alias-label-secondary);padding-bottom:6px;white-space:nowrap;overflow:hidden;flex-shrink:0;}
+.dsh-sync-mini-stats span{padding:1px 6px;border-radius:999px;background:color-mix(in srgb,var(--dsw-alias-label-primary) 4%,transparent);}
 .dsh-sync-progress{height:3px;background:var(--dsw-alias-border-l1);margin:0 -18px;overflow:hidden;}
 .dsh-sync-progress > span{display:block;height:100%;background:var(--dsw-alias-brand-primary);transition:width .3s ease;}
 .dsh-sync-progress-line{padding:5px 0 0;font-size:11px;color:var(--dsw-alias-label-secondary);}
@@ -500,11 +570,36 @@ window.__ModuleLoader__.load({
 .dsh-sync-settings-page{display:flex;flex-direction:column;gap:12px;width:100%;max-width:860px;font-size:12px;color:var(--dsw-alias-label-primary);box-sizing:border-box;}
 .dsh-sync-settings-page *{box-sizing:border-box;}
 .dsh-sync-settings-scroll{flex:1;min-height:0;overflow:auto;padding-right:2px;scrollbar-width:thin;}
-.dsh-sync-settings-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px;}
+.dsh-sync-settings-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px;}
+.dsh-sync-id-row1{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;}
+.dsh-sync-id-row2{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);gap:12px;}
+@media (max-width:720px){.dsh-sync-id-row1,.dsh-sync-id-row2{grid-template-columns:1fr;}}
+.dsh-sync-sec-head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding-bottom:6px;border-bottom:1px solid color-mix(in srgb,var(--dsw-alias-border-l1) 70%,transparent);}
+.dsh-sync-sec-title{display:flex;align-items:center;gap:8px;font-weight:650;font-size:13px;color:var(--dsw-alias-label-primary);}
+.dsh-sync-sec-num{display:inline-flex;align-items:center;justify-content:center;width:22px;height:20px;border-radius:6px;font-size:10.5px;font-weight:700;font-variant-numeric:tabular-nums;background:color-mix(in srgb,var(--dsw-alias-brand-primary) 12%,var(--dsw-alias-bg-base));color:var(--dsw-alias-brand-primary);}
+.dsh-sync-dirty-pill{display:inline-flex;align-items:center;gap:5px;padding:2px 8px;border-radius:999px;font-size:10.5px;font-weight:600;background:color-mix(in srgb,var(--dsw-alias-state-warn-primary) 14%,transparent);color:var(--dsw-alias-state-warn-primary);border:1px solid color-mix(in srgb,var(--dsw-alias-state-warn-primary) 30%,transparent);}
+.dsh-sync-switch-list{display:flex;flex-direction:column;gap:8px;padding-top:4px;}
+.dsh-sync-switch-row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:8px 10px;border-radius:9px;background:color-mix(in srgb,var(--dsw-alias-label-primary) 2.5%,var(--dsw-alias-bg-base));border:1px solid var(--dsw-alias-border-l1);cursor:pointer;transition:border-color .14s ease,background .14s ease;}
+.dsh-sync-switch-row:hover{border-color:var(--dsw-alias-border-l2);background:color-mix(in srgb,var(--dsw-alias-label-primary) 4%,var(--dsw-alias-bg-base));}
+.dsh-sync-switch-meta{display:flex;flex-direction:column;gap:1px;min-width:0;flex:1;}
+.dsh-sync-switch-label{font-size:12.5px;font-weight:550;color:var(--dsw-alias-label-primary);}
+.dsh-sync-switch-desc{font-size:11px;color:var(--dsw-alias-label-secondary);}
+.dsh-sync-switch{position:relative;display:inline-block;width:34px;height:19px;flex-shrink:0;}
+.dsh-sync-switch input{opacity:0;width:0;height:0;position:absolute;}
+.dsh-sync-switch-track{position:absolute;inset:0;border-radius:999px;background:color-mix(in srgb,var(--dsw-alias-label-secondary) 28%,transparent);transition:background .16s ease;}
+.dsh-sync-switch-track::after{content:'';position:absolute;top:2px;left:2px;width:15px;height:15px;border-radius:50%;background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.22);transition:transform .16s cubic-bezier(.2,.8,.2,1);}
+.dsh-sync-switch input:checked + .dsh-sync-switch-track{background:var(--dsw-alias-brand-primary);}
+.dsh-sync-switch input:checked + .dsh-sync-switch-track::after{transform:translateX(15px);}
+.dsh-sync-sticky-save{position:sticky;bottom:10px;z-index:20;margin-top:4px;padding:10px 14px;border-radius:12px;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;background:color-mix(in srgb,var(--dsw-alias-bg-base) 88%,transparent);backdrop-filter:blur(12px);border:1px solid color-mix(in srgb,var(--dsw-alias-state-warn-primary) 42%,var(--dsw-alias-border-l2));box-shadow:0 10px 30px rgba(0,0,0,.16);}
+.dsh-sync-diag{padding:8px 11px;border-radius:9px;font-size:11.5px;display:flex;align-items:center;gap:8px;border:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-base);}
+.dsh-sync-diag.ok{border-color:color-mix(in srgb,var(--dsw-alias-state-success-primary) 40%,transparent);background:color-mix(in srgb,var(--dsw-alias-state-success-primary) 8%,var(--dsw-alias-bg-base));}
+.dsh-sync-diag.err{border-color:color-mix(in srgb,var(--dsw-alias-state-error-primary) 40%,transparent);background:color-mix(in srgb,var(--dsw-alias-state-error-primary) 8%,var(--dsw-alias-bg-base));}
+.dsh-sync-https-tip{padding:7px 10px;border-radius:8px;font-size:11.5px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;border:1px solid color-mix(in srgb,var(--dsw-alias-state-warn-primary) 34%,transparent);background:color-mix(in srgb,var(--dsw-alias-state-warn-primary) 8%,var(--dsw-alias-bg-base));color:var(--dsw-alias-label-primary);}
 .dsh-sync-check{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--dsw-alias-label-primary);cursor:pointer;user-select:none;}
 .dsh-sync-check input{width:14px;height:14px;margin:0;}
-.dsh-sync-node-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:8px;}
-.dsh-sync-node-card{border:1px solid var(--dsw-alias-border-l1);border-radius:10px;background:var(--dsw-alias-bg-base);padding:9px 11px;display:flex;flex-direction:column;gap:5px;}
+.dsh-sync-node-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(265px,1fr));gap:10px;}
+.dsh-sync-node-card{border:1px solid var(--dsw-alias-border-l1);border-radius:12px;background:var(--dsw-alias-bg-base);padding:11px 13px;display:flex;flex-direction:column;gap:7px;transition:border-color .14s ease,box-shadow .14s ease;}
+.dsh-sync-node-card:hover{border-color:var(--dsw-alias-border-l2);box-shadow:0 4px 16px rgba(0,0,0,.05);}
 .dsh-sync-node-top{display:flex;align-items:center;gap:6px;flex-wrap:wrap;}
 .dsh-sync-node-name{font-size:12.5px;font-weight:600;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
 .dsh-sync-node-meta{font-size:11px;color:var(--dsw-alias-label-secondary);display:flex;flex-wrap:wrap;gap:6px;align-items:center;}
@@ -811,6 +906,7 @@ window.__ModuleLoader__.load({
       const onNotify = props && typeof props.onNotify === 'function' ? props.onNotify : null;
       const onSaved = props && typeof props.onSaved === 'function' ? props.onSaved : null;
       const [form, setForm] = useState(null);
+      const [savedForm, setSavedForm] = useState(null);
       const [tokenInput, setTokenInput] = useState('');
       const [tokenEdited, setTokenEdited] = useState(false);
       const [showToken, setShowToken] = useState(false);
@@ -818,6 +914,9 @@ window.__ModuleLoader__.load({
       const [revealingToken, setRevealingToken] = useState(false);
       const [generatedToken, setGeneratedToken] = useState('');
       const [nodes, setNodes] = useState([]);
+      const [localPluginVer, setLocalPluginVer] = useState('');
+      const [diag, setDiag] = useState(null);
+      const [testing, setTesting] = useState(false);
       const [folders, setFolders] = useState([]);
       const [renameDrafts, setRenameDrafts] = useState({});
       const [loading, setLoading] = useState(true);
@@ -837,7 +936,7 @@ window.__ModuleLoader__.load({
             api('/state').catch(() => null),
           ]);
           const tun = cfg.tunnel || {};
-          setForm({
+          const nextForm = {
             role: cfg.role === 'hub' ? 'hub' : 'node',
             instanceId: cfg.instanceId || '',
             displayName: cfg.displayName || '',
@@ -855,7 +954,10 @@ window.__ModuleLoader__.load({
             localForwardPort: Number(tun.localForwardPort || 13080),
             remoteTargetPort: Number(tun.remoteTargetPort || 3080),
             remoteReversePort: Number(tun.remoteReversePort || 13081),
-          });
+          };
+          setForm(nextForm);
+          setSavedForm(nextForm);
+          setLocalPluginVer((st && st.status && st.status.pluginVersion) || '');
           setNodes(Array.isArray(cfg.nodes) ? cfg.nodes : (st && Array.isArray(st.nodes) ? st.nodes : []));
           const allFolders = st && Array.isArray(st.folders) ? st.folders : [];
           const localId = (st && st.local && st.local.instanceId) || cfg.instanceId || '';
@@ -995,18 +1097,97 @@ window.__ModuleLoader__.load({
         return h('div', { className: 'dsh-sync-empty' }, '无法读取同步配置。', h('div', { style: { marginTop: 8 } }, h('button', { type: 'button', className: 'dsh-sync-btn small', onClick: loadAll }, '重试')));
       }
 
+      const toggleInstantPref = async (key, value, label) => {
+        if (!form) return;
+        const prevVal = form[key];
+        setForm((prev) => (prev ? Object.assign({}, prev, { [key]: value }) : prev));
+        setSavedForm((prev) => (prev ? Object.assign({}, prev, { [key]: value }) : prev));
+        try {
+          await api('/action', { method: 'POST', body: JSON.stringify(buildSaveBody({ [key]: value })) });
+          report(label + (value ? '已开启并立即生效' : '已关闭并立即生效'), 'success');
+          try { await syncStore.refreshState(); } catch (_) { /* ignore */ }
+        } catch (err) {
+          setForm((prev) => (prev ? Object.assign({}, prev, { [key]: prevVal }) : prev));
+          setSavedForm((prev) => (prev ? Object.assign({}, prev, { [key]: prevVal }) : prev));
+          report('保存失败：' + (err.message || String(err)), 'error');
+        }
+      };
+
+      const runDiag = async () => {
+        if (!form) return;
+        setTesting(true);
+        setDiag(null);
+        try {
+          const targetUrl = form.role === 'hub' ? (form.publicHubUrl || form.hubOrigin) : form.hubOrigin;
+          const res = await api('/action', {
+            method: 'POST',
+            body: JSON.stringify({
+              action: 'test_connection',
+              hubOrigin: targetUrl,
+              token: tokenEdited && tokenInput.trim() ? tokenInput.trim() : '',
+            }),
+          });
+          setDiag(res);
+        } catch (err) {
+          setDiag({ ok: false, error: err.message || String(err) });
+        } finally {
+          setTesting(false);
+        }
+      };
+
+      const isDirty = Boolean(form && savedForm && (
+        tokenEdited && tokenInput.trim().length > 0
+        || form.role !== savedForm.role
+        || form.instanceId !== savedForm.instanceId
+        || form.displayName !== savedForm.displayName
+        || form.badgeLabel !== savedForm.badgeLabel
+        || form.badgeColor !== savedForm.badgeColor
+        || form.connectionMode !== savedForm.connectionMode
+        || form.hubOrigin !== savedForm.hubOrigin
+        || form.publicHubUrl !== savedForm.publicHubUrl
+        || form.tunnelHost !== savedForm.tunnelHost
+        || String(form.localForwardPort) !== String(savedForm.localForwardPort)
+        || String(form.remoteTargetPort) !== String(savedForm.remoteTargetPort)
+        || String(form.remoteReversePort) !== String(savedForm.remoteReversePort)
+      ));
+
+      const discardChanges = () => {
+        if (savedForm) setForm(Object.assign({}, savedForm));
+        setTokenInput('');
+        setTokenEdited(false);
+        setShowToken(false);
+        setRevealedToken('');
+      };
+
+      const rawActiveUrl = form ? (form.role === 'hub' ? form.publicHubUrl : (form.connectionMode === 'direct' ? form.hubOrigin : '')) : '';
+      const isPlainPublicHttp = Boolean(rawActiveUrl && /^http:\/\//i.test(rawActiveUrl) && !/^http:\/\/(127\.0\.0\.1|localhost|\[\:\:1\])/i.test(rawActiveUrl));
+
+      const SwitchRow = (key, label, desc) => h('div', { className: 'dsh-sync-switch-row', onClick: () => toggleInstantPref(key, !form[key], label) },
+        h('div', { className: 'dsh-sync-switch-meta' },
+          h('span', { className: 'dsh-sync-switch-label' }, label),
+          h('span', { className: 'dsh-sync-switch-desc' }, desc)
+        ),
+        h('label', { className: 'dsh-sync-switch', onClick: (e) => e.stopPropagation() },
+          h('input', { type: 'checkbox', checked: Boolean(form[key]), onChange: (e) => toggleInstantPref(key, e.target.checked, label) }),
+          h('span', { className: 'dsh-sync-switch-track' })
+        )
+      );
+
       return h('div', { className: 'dsh-sync-settings-page' },
         !compact ? h('div', null,
-          h('div', { style: { fontSize: 14, fontWeight: 650 } }, 'DSH 多节点同步中心配置'),
-          h('div', { style: { fontSize: 11.5, color: 'var(--dsw-alias-label-secondary)', marginTop: 3 } }, '支持 1 台公网总协调服务器（Hub）接入任意数量电脑/子节点（Node）。修改后立即热生效，Token 仅存入本机 DSH 凭据库，不写入明文配置。')
+          h('div', { style: { fontSize: 15, fontWeight: 700, letterSpacing: '-.01em' } }, 'DSH 多节点同步中心配置'),
+          h('div', { style: { fontSize: 12, color: 'var(--dsw-alias-label-secondary)', marginTop: 3 } }, '支持 1 台公网总协调服务器（Hub）接入任意数量电脑/子节点（Node）。开关项即时生效，其余改动点击底部「保存并应用」热生效。')
         ) : null,
         msg ? h('div', { className: 'dsh-sync-banner ' + (msg.tone === 'error' ? 'error' : msg.tone === 'success' ? '' : 'warn'), style: { margin: 0 } },
           h('span', null, msg.tone === 'error' ? '⚠' : msg.tone === 'success' ? '✓' : 'ℹ'),
           h('span', null, msg.text)
         ) : null,
         h('div', { className: 'dsh-sync-form-card' },
-          h('div', { style: { fontWeight: 600, fontSize: 12.5 } }, '1. 角色与节点身份'),
-          h('div', { className: 'dsh-sync-settings-grid' },
+          h('div', { className: 'dsh-sync-sec-head' },
+            h('div', { className: 'dsh-sync-sec-title' }, h('span', { className: 'dsh-sync-sec-num' }, '01'), '角色与节点身份'),
+            isDirty ? h('span', { className: 'dsh-sync-dirty-pill' }, h('span', { className: 'dsh-sync-dot warn' }), '已修改 · 待保存') : null
+          ),
+          h('div', { className: 'dsh-sync-id-row1' },
             h('label', { className: 'dsh-sync-label' }, '节点角色',
               h('select', { className: 'dsh-sync-select', value: form.role, onChange: (e) => patch('role', e.target.value) },
                 h('option', { value: 'hub' }, '公网总协调服务器 (Hub)'),
@@ -1018,34 +1199,35 @@ window.__ModuleLoader__.load({
             ),
             h('label', { className: 'dsh-sync-label' }, '显示名称',
               h('input', { className: 'dsh-sync-input', value: form.displayName, placeholder: '例如：家里 Windows 主机', onChange: (e) => patch('displayName', e.target.value) })
-            ),
-            h('label', { className: 'dsh-sync-label' }, '文件夹角标文案（预览）',
-              h('div', { style: { display: 'flex', gap: 6, alignItems: 'center' } },
+            )
+          ),
+          h('div', { className: 'dsh-sync-id-row2' },
+            h('label', { className: 'dsh-sync-label' }, '文件夹角标文案（实时预览）',
+              h('div', { style: { display: 'flex', gap: 8, alignItems: 'center' } },
                 h('input', { className: 'dsh-sync-input', value: form.badgeLabel, maxLength: 12, placeholder: '例如：家里PC', onChange: (e) => patch('badgeLabel', e.target.value) }),
                 h('span', { className: 'dsh-sync-color-pill', style: { '--_c': badgeHex(form.badgeColor) } }, NODE_ICON_SVG(form.role === 'hub' ? 'cloud' : 'desktop', 12), (form.badgeLabel || form.displayName || form.instanceId || '节点').slice(0, 8))
               )
             ),
             h('label', { className: 'dsh-sync-label' }, '角标颜色',
-              h('select', { className: 'dsh-sync-select', value: form.badgeColor, onChange: (e) => patch('badgeColor', e.target.value) },
-                BADGE_COLORS.map((c) => h('option', { key: c.id, value: c.id }, c.label + '（' + c.id + '）'))
+              h('div', { style: { display: 'flex', gap: 8, alignItems: 'center' } },
+                h('span', { className: 'dsh-sync-swatch', style: { background: badgeHex(form.badgeColor), width: 12, height: 12 } }),
+                h('select', { className: 'dsh-sync-select', value: form.badgeColor, onChange: (e) => patch('badgeColor', e.target.value) },
+                  BADGE_COLORS.map((c) => h('option', { key: c.id, value: c.id }, c.label + '（' + c.id + '）'))
+                )
               )
             )
           ),
-          h('label', { className: 'dsh-sync-check', style: { marginTop: 2 } },
-            h('input', { type: 'checkbox', checked: Boolean(form.lockWorkspaceFolders), onChange: (e) => patch('lockWorkspaceFolders', e.target.checked) }),
-            h('span', null, '锁定工作区防误删（仅隐藏危险操作，所有文件夹仍保留原生右键重命名能力）')
-          ),
-          h('label', { className: 'dsh-sync-check', style: { marginTop: 2 } },
-            h('input', { type: 'checkbox', checked: Boolean(form.syncGlobalInstructions), onChange: (e) => patch('syncGlobalInstructions', e.target.checked) }),
-            h('span', null, '同步全局工作指令（~/.dsh/AGENTS.md，覆盖前自动备份）')
-          ),
-          h('label', { className: 'dsh-sync-check', style: { marginTop: 2 } },
-            h('input', { type: 'checkbox', checked: Boolean(form.syncGlobalModelPrefs), onChange: (e) => patch('syncGlobalModelPrefs', e.target.checked) }),
-            h('span', null, '同步全局默认模型与辅助模型偏好')
+          h('div', { className: 'dsh-sync-switch-list' },
+            SwitchRow('lockWorkspaceFolders', '锁定工作区防误删', '仅隐藏危险操作，所有文件夹仍保留原生右键重命名能力'),
+            SwitchRow('syncGlobalInstructions', '同步全局工作指令（~/.dsh/AGENTS.md）', '空内容防覆盖保护，覆盖前自动保留最近 3 份备份'),
+            SwitchRow('syncGlobalModelPrefs', '同步全局默认模型与辅助模型偏好', '通过 configEditor 实时对齐各节点默认与标题辅助模型')
           )
         ),
         h('div', { className: 'dsh-sync-form-card' },
-          h('div', { style: { fontWeight: 600, fontSize: 12.5 } }, form.role === 'hub' ? '2. Hub 公网入口与认证 Token' : '2. 连接公网 Hub 与认证 Token'),
+          h('div', { className: 'dsh-sync-sec-head' },
+            h('div', { className: 'dsh-sync-sec-title' }, h('span', { className: 'dsh-sync-sec-num' }, '02'), form.role === 'hub' ? 'Hub 公网入口与认证 Token' : '连接公网 Hub 与认证 Token'),
+            isDirty ? h('span', { className: 'dsh-sync-dirty-pill' }, h('span', { className: 'dsh-sync-dot warn' }), '已修改 · 待保存') : null
+          ),
           form.role === 'hub' ? h('div', { className: 'dsh-sync-settings-grid' },
             h('label', { className: 'dsh-sync-label', style: { gridColumn: '1 / -1' } }, '对外公网地址（供子节点复制接入）',
               h('input', { className: 'dsh-sync-input', value: form.publicHubUrl, placeholder: '例如：https://your-server.example/dsh 或 http://公网IP/dsh', onChange: (e) => patch('publicHubUrl', e.target.value) })
@@ -1114,42 +1296,79 @@ window.__ModuleLoader__.load({
               h('button', { type: 'button', className: 'dsh-sync-btn small ghost', onClick: () => setGeneratedToken('') }, '我已保存，隐藏')
             )
           ) : null,
+          isPlainPublicHttp ? h('div', { className: 'dsh-sync-https-tip' },
+            h('span', null, '安全建议：当前公网地址使用明文 http://，若服务器已配证书建议切换为 https://（走 WSS 加密链路）。'),
+            h('button', {
+              type: 'button',
+              className: 'dsh-sync-btn small',
+              onClick: () => patch(form.role === 'hub' ? 'publicHubUrl' : 'hubOrigin', rawActiveUrl.replace(/^http:\/\//i, 'https://')),
+            }, '改为 HTTPS')
+          ) : null,
+          diag ? h('div', { className: 'dsh-sync-diag ' + (diag.ok ? 'ok' : 'err') },
+            h('span', { className: 'dsh-sync-dot ' + (diag.ok ? 'ok' : 'err') }),
+            h('span', { style: { flex: 1 } }, diag.ok
+              ? ('连通正常 · RTT ' + diag.rttMs + 'ms · WebSocket 与 Token 鉴权通过' + (diag.isHttps ? ' (WSS)' : ' (WS)'))
+              : ('探测失败：' + (diag.error || '无法连接目标地址')))
+          ) : null,
           h('div', { className: 'dsh-sync-form-actions', style: { flexWrap: 'wrap' } },
             form.role === 'hub' ? h('button', { type: 'button', className: 'dsh-sync-btn small', onClick: copyNodeParams }, '一键复制子节点接入参数') : null,
+            h('button', { type: 'button', className: 'dsh-sync-btn small', disabled: testing, onClick: runDiag }, testing ? '探测中…' : '测试连通'),
             h('button', { type: 'button', className: 'dsh-sync-btn small ghost', disabled: Boolean(saving), onClick: loadAll }, '刷新状态'),
             h('button', { type: 'button', className: 'dsh-sync-btn small primary', disabled: Boolean(saving), onClick: () => saveConfig(null) }, saving === 'save' ? '保存中…' : '保存并应用')
           )
         ),
         h('div', { className: 'dsh-sync-form-card' },
-          h('div', { style: { fontWeight: 600, fontSize: 12.5 } }, '3. 已接入节点（' + nodes.length + '）'),
+          h('div', { className: 'dsh-sync-sec-head' },
+            h('div', { className: 'dsh-sync-sec-title' }, h('span', { className: 'dsh-sync-sec-num' }, '03'), '已接入节点（' + nodes.length + '）')
+          ),
           nodes.length === 0
             ? h('div', { style: { fontSize: 11.5, color: 'var(--dsw-alias-label-secondary)' } }, '当前仅本机在线。在另一台电脑安装本插件并填入 Hub 地址与同一 Token 后，会自动出现在这里。')
             : h('div', { className: 'dsh-sync-node-grid' },
-              nodes.map((n) => h('div', { key: n.instanceId, className: 'dsh-sync-node-card' },
-                h('div', { className: 'dsh-sync-node-top' },
-                  h('span', { className: 'dsh-sync-dot ' + (n.online ? 'ok' : 'err') }),
-                  h('span', { className: 'dsh-sync-node-name', title: n.displayName || n.instanceId }, n.displayName || n.instanceId),
-                  h('span', { className: 'dsh-sync-color-pill', style: { '--_c': badgeHex(n.badgeColor || (n.role === 'hub' ? 'blue' : 'teal')) } }, NODE_ICON_SVG(n.role === 'hub' || n.instanceId === 'server' ? 'cloud' : 'desktop', 12), n.badgeLabel || n.instanceId)
-                ),
-                h('div', { className: 'dsh-sync-node-meta' },
-                  h('span', { className: 'dsh-sync-badge ' + (n.role === 'hub' ? 'host' : '') }, n.role === 'hub' ? 'Hub' : 'Node'),
-                  h('span', { className: 'dsh-sync-badge ' + (n.online ? 'shared' : 'err') }, n.online ? '在线' : '离线'),
-                  n.platformLabel ? h('span', null, n.platformLabel) : null,
-                  n.hostProfile && n.hostProfile.dshVersion ? h('span', null, 'DSH ' + n.hostProfile.dshVersion) : null,
-                  typeof n.sessionCount === 'number' ? h('span', null, n.sessionCount + ' 会话') : null
-                ),
-                h('div', { style: { fontSize: 10.5, color: 'var(--dsw-alias-label-secondary)', fontFamily: 'ui-monospace,SFMono-Regular,Consolas,monospace' } }, 'ID: ' + n.instanceId + (n.instanceId === form.instanceId ? '（本机）' : ''))
-              ))
+              nodes.map((n) => {
+                const verMismatch = Boolean(n.pluginVersion && localPluginVer && n.pluginVersion !== localPluginVer);
+                const uptimeMin = n.online && n.connectedSince ? Math.max(0, Math.floor((Date.now() - n.connectedSince) / 60000)) : 0;
+                const uptimeTxt = uptimeMin >= 60 ? (Math.floor(uptimeMin / 60) + 'h' + (uptimeMin % 60) + 'm') : (uptimeMin + 'm');
+                return h('div', { key: n.instanceId, className: 'dsh-sync-node-card' },
+                  h('div', { className: 'dsh-sync-node-top' },
+                    h('span', { className: 'dsh-sync-dot ' + (n.online ? 'ok' : 'err') }),
+                    h('span', { className: 'dsh-sync-node-name', title: n.displayName || n.instanceId }, n.displayName || n.instanceId),
+                    h('span', { className: 'dsh-sync-color-pill', style: { '--_c': badgeHex(n.badgeColor || (n.role === 'hub' ? 'blue' : 'teal')) } }, NODE_ICON_SVG(n.role === 'hub' || n.instanceId === 'server' ? 'cloud' : 'desktop', 12), n.badgeLabel || n.instanceId)
+                  ),
+                  h('div', { className: 'dsh-sync-node-meta' },
+                    h('span', { className: 'dsh-sync-badge ' + (n.role === 'hub' ? 'host' : '') }, n.role === 'hub' ? 'Hub' : 'Node'),
+                    h('span', { className: 'dsh-sync-badge ' + (n.online ? 'shared' : 'err') }, n.online ? '在线' : '离线'),
+                    n.online && n.rttMs > 0 && !n.isSelf ? h('span', { className: 'dsh-sync-badge' }, n.rttMs + 'ms') : null,
+                    n.pluginVersion ? h('span', { className: 'dsh-sync-badge ' + (verMismatch ? 'warn' : ''), title: verMismatch ? ('与本机版本 ' + localPluginVer + ' 不一致') : '插件版本一致' }, 'v' + n.pluginVersion) : null,
+                    n.platformLabel ? h('span', null, n.platformLabel) : null,
+                    n.hostProfile && n.hostProfile.dshVersion ? h('span', null, 'DSH ' + n.hostProfile.dshVersion) : null,
+                    typeof n.sessionCount === 'number' ? h('span', null, n.sessionCount + ' 会话') : null,
+                    n.online && uptimeMin > 0 ? h('span', null, '在线 ' + uptimeTxt) : null
+                  ),
+                  h('div', { style: { fontSize: 10.5, color: 'var(--dsw-alias-label-secondary)', fontFamily: 'ui-monospace,SFMono-Regular,Consolas,monospace' } }, 'ID: ' + n.instanceId + (n.instanceId === form.instanceId ? '（本机）' : ''))
+                );
+              })
             )
         ),
         folders.length > 0 ? h('div', { className: 'dsh-sync-form-card' },
-          h('div', { style: { fontWeight: 600, fontSize: 12.5 } }, '4. 本机工作区文件夹重命名'),
-          h('div', { style: { fontSize: 11, color: 'var(--dsw-alias-label-secondary)' } }, '也可以直接在左侧工作区列表右键 → 重命名；重命名后会自动同步到所有已连接节点。'),
+          h('div', { className: 'dsh-sync-sec-head' },
+            h('div', { className: 'dsh-sync-sec-title' }, h('span', { className: 'dsh-sync-sec-num' }, '04'), '本机工作区文件夹重命名')
+          ),
+          h('div', { style: { fontSize: 11.5, color: 'var(--dsw-alias-label-secondary)' } }, '也可以直接在左侧工作区列表右键 → 重命名；重命名后会自动同步到所有已连接节点。'),
           folders.map((f) => h('div', { key: f.key, className: 'dsh-sync-folder-row' },
             h('span', { className: 'dsh-sync-color-pill', style: { '--_c': badgeHex(f.badgeColor || form.badgeColor) } }, NODE_ICON_SVG(form.role === 'hub' || f.hostId === 'server' ? 'cloud' : 'desktop', 12), f.badgeLabel || form.badgeLabel || f.hostId),
             h('input', { className: 'dsh-sync-input', style: { flex: 1, minWidth: 150 }, value: renameDrafts[f.key] !== undefined ? renameDrafts[f.key] : (f.title || ''), onChange: (e) => setRenameDrafts((prev) => Object.assign({}, prev, { [f.key]: e.target.value })) }),
             h('button', { type: 'button', className: 'dsh-sync-btn small', disabled: saving === 'rename:' + f.key, onClick: () => submitRename(f) }, saving === 'rename:' + f.key ? '保存中…' : '重命名')
           ))
+        ) : null,
+        isDirty ? h('div', { className: 'dsh-sync-sticky-save' },
+          h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, fontSize: 12.5, fontWeight: 550 } },
+            h('span', { className: 'dsh-sync-dot warn' }),
+            '有未保存的配置更改（开关项已自动保存）'
+          ),
+          h('div', { style: { display: 'flex', alignItems: 'center', gap: 8 } },
+            h('button', { type: 'button', className: 'dsh-sync-btn small ghost', disabled: Boolean(saving), onClick: discardChanges }, '放弃修改'),
+            h('button', { type: 'button', className: 'dsh-sync-btn small primary', disabled: Boolean(saving), onClick: () => saveConfig(null) }, saving === 'save' ? '保存中…' : '保存并应用')
+          )
         ) : null
       );
     }
@@ -1465,10 +1684,21 @@ window.__ModuleLoader__.load({
             )
           ),
           h('div', { className: 'dsh-sync-head-actions' },
-            h('span', { className: 'dsh-sync-status', title: status.lastError || '', 'aria-live': 'polite' },
-              h('span', { className: 'dsh-sync-dot ' + statusTone(status.status, online) }),
+            h('span', {
+              className: 'dsh-sync-status',
+              title: status.lastError
+                ? status.lastError
+                : ('上次全量对齐：' + (status.lastSyncAt ? formatTime(status.lastSyncAt) : '—')
+                  + ' · 发送 ' + (status.framesSent || 0) + ' 帧 / ' + formatBytes(status.bytesSent || 0)
+                  + ' · 接收 ' + (status.framesReceived || 0) + ' 帧 / ' + formatBytes(status.bytesReceived || 0)
+                  + (status.bytesSaved ? (' · gzip 节省 ' + formatBytes(status.bytesSaved)) : '')),
+              'aria-live': 'polite',
+            },
+              h('span', { className: 'dsh-sync-dot ' + statusTone(status.status, online) + (online ? ' pulse' : '') }),
               h('span', null, statusLabel(status.status)),
-              status.lastSyncAt ? h('span', { style: { color: 'var(--dsw-alias-label-secondary)' } }, '· ' + formatTime(status.lastSyncAt)) : null
+              online
+                ? h('span', { style: { color: 'var(--dsw-alias-label-secondary)', fontVariantNumeric: 'tabular-nums' } }, '· ' + (status.rttMs > 0 ? (status.rttMs + 'ms') : '实时'))
+                : null
             ),
             online
               ? h('button', { type: 'button', className: 'dsh-sync-btn', disabled: busy === 'sync_now', onClick: syncNow, title: '重新交换并集信息并补齐缺失历史' }, busy === 'sync_now' ? h('span', { className: 'dsh-sync-spinner' }) : null, '立即同步')
@@ -2337,11 +2567,17 @@ window.__ModuleLoader__.load({
       const toolBlocks = blocks.filter((b) => b.type === 'tool-call');
       const lastTool = toolBlocks.length > 0 ? toolBlocks[toolBlocks.length - 1] : null;
       const textSum = blocks.filter((b) => b.type === 'text').map((b) => b.text || '').join('');
+      const reasonBlocks = blocks.filter((b) => b.type === 'reasoning' && b.text);
+      const lastReason = reasonBlocks.length > 0 ? String(reasonBlocks[reasonBlocks.length - 1].text || '').replace(/\s+/g, ' ').trim() : '';
       const charCount = textSum.length;
       const preview = !online
         ? (wasRunningOffline ? ('对端已离线（断连前仍在运行）· 发送消息将切换至「' + localName + '」继续执行') : ('对端已离线 · 发送消息将自动切换至「' + localName + '」继续执行'))
         : running
-          ? (lastTool ? ('执行中 · 正在调用工具 ' + (lastTool.name || '')) : (textSum ? textSum.replace(/\s+/g, ' ').slice(-80) : '正在执行中，等待模型/工具返回…'))
+          ? (lastTool
+            ? ('执行中 · 正在调用工具 ' + (lastTool.name || ''))
+            : (textSum
+              ? textSum.replace(/\s+/g, ' ').slice(-80)
+              : (lastReason ? ('思考 · ' + lastReason.slice(-68)) : '正在执行中，等待模型/工具返回…')))
           : (subCount > 0 ? (subCount + ' 个子代理运行中') : (rs.preview ? ('已完成 · ' + rs.preview.slice(0, 72)) : '已完成 · 已同步至上方对话'));
 
       const switchMode = (next) => { setMode(next); writeViewMode(next); };
@@ -2473,26 +2709,34 @@ window.__ModuleLoader__.load({
     }
 
     function RemoteScheduleMark(props) {
-      const store = useSyncStore();
       const sessionId = props && props.sessionId;
-      const list = remoteSchedulesForSession(store, sessionId);
-      if (list.length === 0) return null;
-      const label = list.length + ' 个远端定时任务（' + (list[0].hostLabel || list[0].hostId) + '）';
+      const list = useSyncStore((view) => {
+        if (!sessionId || !view || !view.schedulesBySession) return null;
+        return view.schedulesBySession[sessionId] || null;
+      });
+      const localId = useSyncStore((view) => (view && view.snap && view.snap.local && view.snap.local.instanceId) || '');
+      const active = list ? list.filter((item) => item && item.status === 'active' && item.hostId && item.hostId !== localId) : [];
+      if (active.length === 0) return null;
+      const label = active.length + ' 个远端定时任务（' + (active[0].hostLabel || active[0].hostId) + '）';
       return h('span', {
         className: 'dsh-sync-sched-mark',
-        'data-dsh-sync-schedule-mark': String(list.length),
+        'data-dsh-sync-schedule-mark': String(active.length),
         title: label,
         onClick: (e) => { if (e && e.stopPropagation) e.stopPropagation(); },
       }, CLOCK_SVG(14));
     }
 
     function RemoteScheduleHover(props) {
-      const store = useSyncStore();
       const sessionId = props && props.sessionId;
-      const list = remoteSchedulesForSession(store, sessionId);
-      if (list.length === 0) return null;
-      const shown = list.slice(0, 2);
-      const omitted = Math.max(0, list.length - shown.length);
+      const list = useSyncStore((view) => {
+        if (!sessionId || !view || !view.schedulesBySession) return null;
+        return view.schedulesBySession[sessionId] || null;
+      });
+      const localId = useSyncStore((view) => (view && view.snap && view.snap.local && view.snap.local.instanceId) || '');
+      const active = list ? list.filter((item) => item && item.status === 'active' && item.hostId && item.hostId !== localId) : [];
+      if (active.length === 0) return null;
+      const shown = active.slice(0, 2);
+      const omitted = Math.max(0, active.length - shown.length);
       return h('div', { className: 'dsh-sync-sched-hover', 'data-dsh-sync-schedule-hover': '' },
         shown.map((item) => h('div', { key: item.key, className: 'dsh-sync-sched-hover-row' },
           h('span', { style: { flexShrink: 0, marginTop: 2, opacity: 0.78 } }, CLOCK_SVG(12)),
@@ -2506,12 +2750,13 @@ window.__ModuleLoader__.load({
     }
 
     function RemoteScheduleHeaderAction(props) {
-      const store = useSyncStore();
       const [open, setOpen] = useState(false);
       const [busyKey, setBusyKey] = useState('');
       const wrapRef = useRef(null);
       const sessionId = (props && props.sessionId) || (props && props.session && props.session.sessionId) || '';
-      const list = remoteSchedulesForSession(store, sessionId);
+      const rawList = useSyncStore((view) => (sessionId && view && view.schedulesBySession ? (view.schedulesBySession[sessionId] || null) : null));
+      const localId = useSyncStore((view) => (view && view.snap && view.snap.local && view.snap.local.instanceId) || '');
+      const list = rawList ? rawList.filter((item) => item && item.status === 'active' && item.hostId && item.hostId !== localId) : [];
       useEffect(() => {
         if (!open) return undefined;
         const onDocClick = (e) => {

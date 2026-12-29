@@ -64,7 +64,9 @@ flowchart LR
 | **Interactive popup & sidebar badge sync** | Mirrors live `ask_user_question` and `approval` popups bidirectionally with interactive cards, plus native sidebar `待回答` / `待审批` / `计划待审` status via `uiSession.registerPendingInteraction()`. |
 | **Session mode, read state & order** | Syncs `agentPreset` (`standard` / `ptc`), read/unread/failed status (without false unread dots on replay), `unarchiveSession` / `archiveAllSessions`, drag ordering, pin order, and running subagent counts. |
 | **Global `AGENTS.md` & model prefs** | Toggleable sync for `~/.dsh/AGENTS.md` (empty-write guard + rotating backups) and global `agentDefaultModel` / `auxiliaryModel` preferences. |
-| **UI configuration** | Built into **Plugin Settings** (`settings.section`) and the **节点与配置** tab inside Sync Center — with one-click token generation, eye toggle to reveal/copy, and node onboarding snippet copy. |
+| **Context injections & live thinking** | Syncs `agent-instructions` (`~/.dsh/AGENTS.md`), `runtime-context`, `time-context`, `session-reference`, `skill-invocation`, and `developer/message` in-place, and shows live `思考 · ...` summaries in compact mode. |
+| **High-efficiency transport (v2.1.0)** | SSE push (`GET /dsh-sync/api/stream`) with `/events` fallback, 50ms delta micro-batching, adaptive level-1 gzip (`> 4 KB`), partitioned digest handshakes, heartbeat RTT (`ms`), split dirty-flag persistence, and selective `useSyncStore(selector)` rendering. |
+| **UI configuration** | Built into **Plugin Settings** (`settings.section`) and the **节点与配置** tab inside Sync Center — with sticky unsaved-changes bar, instant-save toggle switches, `测试连通` probe, HTTPS/WSS suggestion, live RTT/version node cards, eye toggle to reveal/copy tokens, and onboarding snippet copy. |
 
 ---
 

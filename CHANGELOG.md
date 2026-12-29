@@ -2,6 +2,20 @@
 
 All notable changes to `dsh-sync-center` will be documented in this file.
 
+## [2.1.0] - 2026-12-29
+
+### Added
+- **Context-injection & reasoning sync**: preserves `append`-surface non-user `user/message` context injections (`agent-instructions` / `~/.dsh/AGENTS.md`, `runtime-context`, `time-context`, `session-reference`, `skill-invocation`, `schedule`) and `developer/message` across hosts without closing open turns or overwriting `summary.preview`, and surfaces live `思考 · ...` summaries in the compact dock.
+- **SSE real-time UI stream**: adds `GET /dsh-sync/api/stream` (`text/event-stream` with keepalive & replay) with transparent fallback to `/events` long-polling.
+- **50ms stream micro-batch coalescing**: merges consecutive `text-delta` and `reasoning-delta` frames within 50ms while flushing immediately on `end` or tool calls.
+- **Adaptive gzip frame compression**: capability-negotiated via `hello.caps.gz`; compresses outbound frames `> 4 KB` with level-1 gzip (`{ __gz }`) when smaller and transparently inflates on receipt, tracking `bytesSaved`.
+- **Partitioned digest handshake**: exchanges deterministic section digests (`memory`, `skills`, `models`, `plugins`, `schedules`) in `hello` and `manifest`.
+- **Heartbeat RTT & connection diagnostics**: measures real `rttMs` via timestamped WebSocket `ping`/`pong`, exposes live latency/plugin version/bytes saved in UI, and adds `test_connection` probe button.
+- **Split dirty-flag persistence & folder broadcast dedup**: tracks `dirtyState` / `dirtySessions` independently and skips unchanged `workspace.upsert` broadcasts.
+- **Selective `useSyncStore(selector)` hooks**: prevents unrelated sidebar clock icons from re-rendering on streaming tokens.
+- **Premium UI redesign**: sticky bottom unsaved-changes bar spanning Identity & Connection cards, instant-save modern Toggle Switches for boolean prefs, balanced 2-row Card 1 grid, responsive non-clipping header/tab bar, live `● 已连接 · <N>ms` pill with transfer stats tooltip, HTTPS/WSS suggestion banner, and node RTT/version/uptime cards.
+- **Portable test coverage**: added `test/v210-perf-context-ui.test.mjs`.
+
 ## [2.0.2] - 2026-12-29
 
 ### Added

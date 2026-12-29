@@ -1,0 +1,216 @@
+import assert from 'node:assert/strict';
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import http from 'node:http';
+import { WebSocketServer } from '../vendor/ws/wrapper.mjs';
+import { SyncCenter } from '../lib/sync-center.js';
+import { compactEvent } from '../lib/util.js';
+
+function makeTmpHome(prefix) {
+  return mkdtempSync(join(tmpdir(), `dsh-sync-v210-${prefix}-`));
+}
+
+function makeCenter(home, opts = {}) {
+  const prevHome = process.env.DSH_HOME;
+  process.env.DSH_HOME = home;
+  const ctx = {
+    logger: { info() {}, warn() {}, error() {}, debug() {} },
+    workspaceRegistry: { workspaceIds: [], pinnedSessionIds: [], archivedSessionIds: [], list: () => [], get: () => undefined },
+    workspaceController: {},
+    sessionController: { async list() { return { items: [] }; } },
+    on() {},
+    emit() {},
+    get() { return undefined; },
+    inject() {},
+  };
+  const center = new SyncCenter(ctx, {
+    instanceId: opts.instanceId || 'pc',
+    role: opts.role || 'node',
+    displayName: opts.displayName || 'PC',
+    stateDir: join(home, 'dsh-sync'),
+  });
+  process.env.DSH_HOME = prevHome;
+  return center;
+}
+
+const homeA = makeTmpHome('a');
+const homeB = makeTmpHome('b');
+try {
+  // 1. compactEvent keeps context injections & developer/message, drops compact-checkpoint
+  const agCtx = compactEvent({
+    type: 'user/message',
+    seq: 1,
+    surfaceOp: 'append',
+    data: {
+      id: 'ctx-1',
+      role: 'user',
+      source: { kind: 'agent-instructions', form: 'instructions', changes: [{ path: '~/.dsh/AGENTS.md' }] },
+      content: [{ type: 'text', text: 'x'.repeat(15000) }],
+    },
+  });
+  assert.ok(agCtx, 'agent-instructions context injection must be kept');
+  assert.equal(agCtx.surfaceOp, 'append');
+  assert.equal(agCtx.data.source.kind, 'agent-instructions');
+  assert.ok(agCtx.data.content[0].text.length < 13000, 'context injection text must be truncated to 12k');
+
+  const rtCtx = compactEvent({
+    type: 'user/message',
+    seq: 2,
+    surfaceOp: 'append',
+    data: { id: 'ctx-2', role: 'user', source: { kind: 'runtime-context' }, content: [{ type: 'text', text: 'os=win32' }] },
+  });
+  assert.ok(rtCtx && rtCtx.data.source.kind === 'runtime-context');
+
+  const tmCtx = compactEvent({
+    type: 'user/message',
+    seq: 3,
+    surfaceOp: 'append',
+    data: { id: 'ctx-3', role: 'user', source: { kind: 'time-context' }, content: [{ type: 'text', text: '2026-12-29' }] },
+  });
+  assert.ok(tmCtx && tmCtx.data.source.kind === 'time-context');
+
+  const devEv = compactEvent({
+    type: 'developer/message',
+    seq: 4,
+    surfaceOp: 'append',
+    data: { message: { id: 'dev-1', role: 'developer', source: { kind: 'system-note' }, content: [{ type: 'text', text: 'note' }] } },
+  });
+  assert.ok(devEv && devEv.type === 'developer/message' && devEv.data.message.id === 'dev-1');
+
+  const cpEv = compactEvent({
+    type: 'user/message',
+    seq: 5,
+    surfaceOp: 'replace',
+    data: { id: 'cp-1', role: 'user', source: { kind: 'compact-checkpoint' }, content: [{ type: 'text', text: 'summary' }] },
+  });
+  assert.equal(cpEv, null, 'compact-checkpoint replacement must be dropped');
+
+  // 2. onSessionEvent does NOT overwrite preview or clear blank on context injections
+  const center = makeCenter(homeA, { instanceId: 'pc' });
+  center.link.online = true;
+  const sent = [];
+  center.sendFrame = (f) => { sent.push(f); return true; };
+  center.sessions.set('session-c1', {
+    id: 'session-c1',
+    hostId: 'pc',
+    folderKey: 'pc:unfiled',
+    cwd: homeA,
+    blank: true,
+    running: false,
+    preview: '',
+    lastSeq: -1,
+    updatedAt: 0,
+  });
+  center.onSessionEvent(
+    { id: 'session-c1', header: { id: 'session-c1', cwd: homeA } },
+    { type: 'user/message', seq: 1, time: Date.now(), surfaceOp: 'append', data: { id: 'ctx-1', role: 'user', source: { kind: 'runtime-context' }, content: [{ type: 'text', text: 'should not become preview' }] } },
+  );
+  const sAfter = center.sessions.get('session-c1');
+  assert.equal(sAfter.blank, true, 'context injection must not clear blank');
+  assert.equal(sAfter.running, false, 'context injection must not mark session running');
+  assert.equal(sAfter.preview, '', 'context injection must not overwrite preview');
+  assert.ok(sent.some((f) => f.type === 'session.event' && f.event.data?.source?.kind === 'runtime-context'), 'context injection event must still be sent');
+
+  // 3. Stream coalescing merges text-delta frames and flushes on end
+  const emitted = [];
+  center.emitUi = (e) => { if (e.type === 'session.stream') emitted.push(e); };
+  sent.length = 0;
+  center.queueStreamCoalesce('s1', { type: 'chunk', turn: 1, step: 1, chunk: { type: 'text-delta', index: 0, text: 'Hel' } });
+  center.queueStreamCoalesce('s1', { type: 'chunk', turn: 1, step: 1, chunk: { type: 'text-delta', index: 0, text: 'lo ' } });
+  center.queueStreamCoalesce('s1', { type: 'chunk', turn: 1, step: 1, chunk: { type: 'text-delta', index: 0, text: 'World' } });
+  assert.equal(emitted.length, 0, 'deltas should be buffered briefly');
+  center.queueStreamCoalesce('s1', { type: 'end', turn: 1, step: 1 });
+  assert.equal(emitted.length, 2, 'end frame should flush merged delta + emit end');
+  assert.equal(emitted[0].frame.chunk.text, 'Hello World');
+  assert.equal(emitted[1].frame.type, 'end');
+
+  // 4. Adaptive gzip compression + transparent gunzip in handleIncoming
+  const bigFrame = { type: 'test.big', payload: 'A'.repeat(12000) };
+  let wireGz = null;
+  let wirePlain = null;
+  center.sendTo({ readyState: 1, remoteCaps: { gz: true }, send: (p) => { wireGz = p; } }, bigFrame);
+  center.sendTo({ readyState: 1, remoteCaps: {}, send: (p) => { wirePlain = p; } }, bigFrame);
+  assert.ok(wireGz && wireGz.includes('"__gz"'), 'large frame must be gzip-wrapped when peer supports caps.gz');
+  assert.ok(wireGz.length < wirePlain.length, 'gzip wire payload must be smaller than plain JSON');
+  assert.ok(wirePlain && !wirePlain.includes('"__gz"'), 'legacy peer without caps.gz must receive plain JSON');
+  assert.ok(center.stats.bytesSaved > 0, 'bytesSaved must be tracked');
+
+  const centerB = makeCenter(homeB, { instanceId: 'server', role: 'hub' });
+  let gotHello = false;
+  centerB.handleHello = () => { gotHello = true; };
+  const bigHello = { type: 'hello', protocol: 1, instanceId: 'pc', pad: 'B'.repeat(8000) };
+  let gzHello = null;
+  center.sendTo({ readyState: 1, remoteCaps: { gz: true }, send: (p) => { gzHello = p; } }, bigHello);
+  // Note: hello itself is never gzipped; test with session.event instead
+  let receivedEvent = null;
+  centerB.handleRemoteSessionEvent = (f) => { receivedEvent = f; };
+  let gzEv = null;
+  center.sendTo({ readyState: 1, remoteCaps: { gz: true }, send: (p) => { gzEv = p; } }, { type: 'session.event', sessionId: 'sx', event: { type: 'assistant/message', text: 'C'.repeat(8000) } });
+  await centerB.handleIncoming({ remoteCaps: { gz: true } }, gzEv);
+  assert.ok(receivedEvent && receivedEvent.sessionId === 'sx' && receivedEvent.event.text.length === 8000, 'handleIncoming must transparently gunzip');
+
+  // 5. Partitioned section digests
+  const d1 = center.computeSectionDigests();
+  center.schedules.set('pc:s1', { key: 'pc:s1', status: 'active', updatedAt: 1 });
+  const d2 = center.computeSectionDigests();
+  assert.equal(d1.memory, d2.memory);
+  assert.notEqual(d1.schedules, d2.schedules);
+
+  // 6. Split dirty-flag persistence
+  center.persistNow({ force: true });
+  const sessFile = join(center.root, 'sessions.json');
+  const marker = '{"marker":true}';
+  writeFileSync(sessFile, marker, 'utf8');
+  center.dirtyState = true;
+  center.dirtySessions = false;
+  center.persistNow();
+  assert.equal(readFileSync(sessFile, 'utf8'), marker, 'persistNow with dirtySessions=false must not rewrite sessions.json');
+
+  // 7. testConnectionDiagnostic against real local mock HTTP+WS server
+  const badUrl = await center.testConnectionDiagnostic({ hubOrigin: 'not-a-url', token: 'abc' });
+  assert.equal(badUrl.ok, false);
+
+  const server = http.createServer((req, res) => {
+    if (req.url === '/dsh-sync/api/health') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, instanceId: 'mock-hub' }));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  const wss = new WebSocketServer({ noServer: true });
+  server.on('upgrade', (req, socket, head) => {
+    if (req.headers.authorization !== 'Bearer test-tok-123') {
+      socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
+      socket.destroy();
+      return;
+    }
+    wss.handleUpgrade(req, socket, head, (ws) => { ws.on('close', () => {}); });
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const port = server.address().port;
+  try {
+    const okRes = await center.testConnectionDiagnostic({ hubOrigin: `http://127.0.0.1:${port}`, token: 'test-tok-123' });
+    assert.equal(okRes.ok, true);
+    assert.equal(okRes.authOk, true);
+    assert.equal(okRes.wsOk, true);
+    assert.ok(okRes.rttMs >= 1);
+
+    const failRes = await center.testConnectionDiagnostic({ hubOrigin: `http://127.0.0.1:${port}`, token: 'wrong-tok' });
+    assert.equal(failRes.ok, false);
+    assert.equal(failRes.authOk, false);
+    assert.match(failRes.error, /401/);
+  } finally {
+    wss.close();
+    await new Promise((r) => server.close(r));
+  }
+
+  center.dispose();
+  centerB.dispose();
+  console.log('v210-perf-context-ui.test.mjs: PASS');
+} finally {
+  rmSync(homeA, { recursive: true, force: true });
+  rmSync(homeB, { recursive: true, force: true });
+}
