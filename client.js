@@ -47,6 +47,7 @@ window.__ModuleLoader__.load({
       proxyByWsId: {},
       streams: {},
       frameCounts: {},
+      promptsBySession: {},
       listeners: new Set(),
       started: false,
       stopped: false,
@@ -102,6 +103,15 @@ window.__ModuleLoader__.load({
         }
         this.streams = nextStreams;
         this.frameCounts = nextCounts;
+        const pBySess = {};
+        if (state && Array.isArray(state.prompts)) {
+          for (const pr of state.prompts) {
+            if (!pr || !pr.sessionId || !pr.promptId) continue;
+            if (!pBySess[pr.sessionId]) pBySess[pr.sessionId] = [];
+            pBySess[pr.sessionId].push(pr);
+          }
+        }
+        this.promptsBySession = pBySess;
       },
       getView() {
         if (!this.cachedView) {
@@ -113,6 +123,7 @@ window.__ModuleLoader__.load({
             proxyByWsId: this.proxyByWsId,
             streams: this.streams,
             frameCounts: this.frameCounts,
+            promptsBySession: this.promptsBySession,
           };
         }
         return this.cachedView;
@@ -149,6 +160,30 @@ window.__ModuleLoader__.load({
             }
           }
           this.notify();
+          return;
+        }
+        if (ev.type === 'prompt.open' && ev.prompt && ev.prompt.sessionId && ev.prompt.promptId) {
+          const sid = ev.prompt.sessionId;
+          const prevList = Array.isArray(this.promptsBySession[sid]) ? this.promptsBySession[sid].slice() : [];
+          const idx = prevList.findIndex((p) => p && p.promptId === ev.prompt.promptId);
+          if (idx >= 0) prevList[idx] = ev.prompt;
+          else prevList.push(ev.prompt);
+          this.promptsBySession = Object.assign({}, this.promptsBySession, { [sid]: prevList });
+          this.notify();
+          return;
+        }
+        if (ev.type === 'prompt.close' && ev.promptId) {
+          const nextMap = {};
+          let changed = false;
+          for (const [sid, list] of Object.entries(this.promptsBySession || {})) {
+            const filtered = (Array.isArray(list) ? list : []).filter((p) => p && p.promptId !== ev.promptId);
+            if (filtered.length !== (Array.isArray(list) ? list.length : 0)) changed = true;
+            if (filtered.length > 0) nextMap[sid] = filtered;
+          }
+          if (changed) {
+            this.promptsBySession = nextMap;
+            this.notify();
+          }
           return;
         }
         if (ev.type === 'history' && this.snap) {
@@ -464,6 +499,24 @@ window.__ModuleLoader__.load({
 .dsh-sync-folder-row:last-child{border-bottom:0;}
 .dsh-sync-swatch{display:inline-block;width:9px;height:9px;border-radius:50%;flex-shrink:0;}
 .dsh-sync-color-pill{display:inline-flex;align-items:center;gap:4px;height:18px;padding:0 7px;border-radius:999px;font-size:10.5px;font-weight:500;border:1px solid color-mix(in srgb,var(--_c,#2563eb) 30%,transparent);background:color-mix(in srgb,var(--_c,#2563eb) 10%,transparent);color:var(--_c,#2563eb);white-space:nowrap;}
+.dsh-sync-prompt-card{border-bottom:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-base);padding:12px 14px;display:flex;flex-direction:column;gap:10px;}
+.dsh-sync-prompt-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;}
+.dsh-sync-prompt-meta{font-size:11px;color:var(--dsw-alias-label-secondary);display:flex;align-items:center;gap:6px;flex-wrap:wrap;}
+.dsh-sync-prompt-title{font-size:13.5px;font-weight:650;color:var(--dsw-alias-label-primary);line-height:1.45;}
+.dsh-sync-prompt-detail{border:1px solid var(--dsw-alias-border-l1);border-radius:8px;background:var(--dsw-alias-bg-layer-1);padding:8px 10px;font-size:11.5px;line-height:1.55;max-height:160px;overflow:auto;white-space:pre-wrap;word-break:break-word;color:var(--dsw-alias-label-secondary);}
+.dsh-sync-prompt-options{display:flex;flex-direction:column;gap:6px;}
+.dsh-sync-prompt-opt{width:100%;text-align:left;border:1px solid var(--dsw-alias-border-l1);border-radius:9px;background:var(--dsw-alias-bg-base);padding:8px 10px;cursor:pointer;display:flex;align-items:flex-start;gap:8px;font-family:inherit;color:var(--dsw-alias-label-primary);transition:background .12s,border-color .12s;}
+.dsh-sync-prompt-opt:hover{background:var(--dsw-alias-bg-layer-1);border-color:var(--dsw-alias-border-l2);}
+.dsh-sync-prompt-opt.selected{background:color-mix(in srgb,var(--dsw-alias-brand-primary) 9%,var(--dsw-alias-bg-base));border-color:color-mix(in srgb,var(--dsw-alias-brand-primary) 55%,var(--dsw-alias-border-l1));}
+.dsh-sync-prompt-idx{display:inline-flex;align-items:center;justify-content:center;width:19px;height:19px;border-radius:5px;background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-secondary);font-size:11px;font-weight:600;flex-shrink:0;margin-top:1px;}
+.dsh-sync-prompt-opt.selected .dsh-sync-prompt-idx{background:var(--dsw-alias-brand-primary);color:#fff;}
+.dsh-sync-prompt-opt-body{display:flex;flex-direction:column;gap:2px;min-width:0;flex:1;}
+.dsh-sync-prompt-opt-label{font-size:12.5px;font-weight:550;line-height:1.35;}
+.dsh-sync-prompt-opt-desc{font-size:11px;color:var(--dsw-alias-label-secondary);line-height:1.4;}
+.dsh-sync-prompt-foot{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;}
+.dsh-sync-prompt-pager{display:inline-flex;align-items:center;gap:6px;font-size:11.5px;color:var(--dsw-alias-label-secondary);}
+.dsh-sync-prompt-actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap;}
+.dsh-sync-prompt-err{font-size:11px;color:var(--dsw-alias-state-error-primary);}
 @media (max-width:900px){
   .dsh-sync-overlay{padding:0;}
   .dsh-sync-panel{width:100%;height:100vh;max-height:100vh;border-radius:0;border:0;}
@@ -1865,6 +1918,193 @@ window.__ModuleLoader__.load({
       for (const el of nodes) setHostBadgeAttr(el, null);
     }
 
+    function RemotePromptCard(props) {
+      const prompt = props && props.prompt;
+      const hostLabel = (prompt && prompt.hostLabel) || (props && props.hostLabel) || '对端';
+      const [index, setIndex] = useState(0);
+      const [drafts, setDrafts] = useState({});
+      const [busy, setBusy] = useState(false);
+      const [err, setErr] = useState('');
+
+      useEffect(() => {
+        setIndex(0);
+        setDrafts({});
+        setBusy(false);
+        setErr('');
+      }, [prompt && prompt.promptId]);
+
+      if (!prompt) return null;
+
+      if (prompt.kind === 'approval') {
+        const decide = async (outcome) => {
+          setBusy(true);
+          setErr('');
+          try {
+            await api('/action', {
+              method: 'POST',
+              body: JSON.stringify({
+                action: 'respond_prompt',
+                promptId: prompt.promptId,
+                sessionId: prompt.sessionId,
+                callId: prompt.callId || '',
+                kind: 'approval',
+                outcome,
+              }),
+            });
+          } catch (e) {
+            setErr(e && e.message ? e.message : String(e));
+            setBusy(false);
+          }
+        };
+        return h('div', { className: 'dsh-sync-prompt-card' },
+          h('div', { className: 'dsh-sync-prompt-head' },
+            h('div', { className: 'dsh-sync-prompt-meta' },
+              h('span', { className: 'dsh-sync-dot warn' }),
+              h('span', { className: 'dsh-sync-badge warn' }, '权限审批'),
+              h('span', null, '来自 ' + hostLabel + ' · 工具：' + (prompt.toolName || '未知工具'))
+            )
+          ),
+          h('div', { className: 'dsh-sync-prompt-title' }, '是否允许执行 ' + (prompt.toolName || '此操作') + '？'),
+          prompt.reason ? h('div', { className: 'dsh-sync-prompt-detail' }, prompt.reason) : null,
+          err ? h('div', { className: 'dsh-sync-prompt-err' }, err) : null,
+          h('div', { className: 'dsh-sync-prompt-foot' },
+            h('span', { className: 'dsh-sync-prompt-meta' }, '在此端决定后，原主机弹窗会同步关闭'),
+            h('div', { className: 'dsh-sync-prompt-actions' },
+              h('button', { type: 'button', className: 'dsh-sync-btn small danger', disabled: busy, onClick: () => decide('rejected') }, '拒绝'),
+              h('button', { type: 'button', className: 'dsh-sync-btn small primary', disabled: busy, onClick: () => decide('allowed-once') }, busy ? '提交中…' : '允许一次')
+            )
+          )
+        );
+      }
+
+      const questions = Array.isArray(prompt.questions) ? prompt.questions : [];
+      if (questions.length === 0) return null;
+      const safeIdx = Math.max(0, Math.min(index, questions.length - 1));
+      const q = questions[safeIdx];
+      const draft = drafts[q.id] || { selected: [], custom: '' };
+      const options = Array.isArray(q.options) ? q.options : [];
+      const isApprovalIntent = q.intent && q.intent.kind === 'approval';
+
+      const setDraft = (next) => setDrafts((prev) => Object.assign({}, prev, { [q.id]: next }));
+      const toggleOption = (label) => {
+        if (q.multiSelect) {
+          const exists = draft.selected.includes(label);
+          const nextSel = exists ? draft.selected.filter((x) => x !== label) : draft.selected.concat([label]);
+          setDraft({ selected: nextSel, custom: draft.custom });
+        } else {
+          setDraft({ selected: [label], custom: '' });
+        }
+      };
+
+      const submitAnswers = async (overrideDrafts) => {
+        const map = overrideDrafts || drafts;
+        const answers = questions.map((item) => {
+          const d = map[item.id] || { selected: [], custom: '' };
+          const sel = Array.isArray(d.selected) ? d.selected : [];
+          const custom = typeof d.custom === 'string' && d.custom.trim() ? d.custom.trim() : undefined;
+          return custom !== undefined ? { id: item.id, selected: sel, custom } : { id: item.id, selected: sel };
+        });
+        setBusy(true);
+        setErr('');
+        try {
+          await api('/action', {
+            method: 'POST',
+            body: JSON.stringify({
+              action: 'respond_prompt',
+              promptId: prompt.promptId,
+              sessionId: prompt.sessionId,
+              callId: prompt.callId || '',
+              kind: 'question',
+              answer: { answers },
+            }),
+          });
+        } catch (e) {
+          setErr(e && e.message ? e.message : String(e));
+          setBusy(false);
+        }
+      };
+
+      const onSkip = () => {
+        const nextDrafts = Object.assign({}, drafts, { [q.id]: { selected: [], custom: '' } });
+        setDrafts(nextDrafts);
+        if (safeIdx < questions.length - 1) setIndex(safeIdx + 1);
+        else void submitAnswers(nextDrafts);
+      };
+
+      const onNextOrSubmit = () => {
+        if (safeIdx < questions.length - 1) {
+          setIndex(safeIdx + 1);
+          return;
+        }
+        void submitAnswers(drafts);
+      };
+
+      const hasCurrentAnswer = draft.selected.length > 0 || (draft.custom && draft.custom.trim().length > 0);
+
+      return h('div', { className: 'dsh-sync-prompt-card' },
+        h('div', { className: 'dsh-sync-prompt-head' },
+          h('div', { className: 'dsh-sync-prompt-meta' },
+            h('span', { className: 'dsh-sync-dot warn' }),
+            h('span', { className: 'dsh-sync-badge warn' }, q.header || (q.multiSelect ? '多选提问' : '等待回答')),
+            h('span', null, '同步自 ' + hostLabel + '（回答后对端弹窗自动关闭）')
+          ),
+          prompt.state === 'continued' ? h('span', { className: 'dsh-sync-badge' }, '超时可续答') : null
+        ),
+        h('div', { className: 'dsh-sync-prompt-title' }, q.question),
+        q.detail ? h('div', { className: 'dsh-sync-prompt-detail' }, q.detail) : null,
+        options.length > 0 ? h('div', { className: 'dsh-sync-prompt-options' },
+          options.map((opt, oi) => {
+            const selected = draft.selected.includes(opt.label);
+            return h('button', {
+              key: opt.label + ':' + oi,
+              type: 'button',
+              className: 'dsh-sync-prompt-opt' + (selected ? ' selected' : ''),
+              disabled: busy,
+              onClick: () => toggleOption(opt.label),
+            },
+              h('span', { className: 'dsh-sync-prompt-idx' }, q.multiSelect ? (selected ? '✓' : String(oi + 1)) : String(oi + 1)),
+              h('div', { className: 'dsh-sync-prompt-opt-body' },
+                h('div', { className: 'dsh-sync-prompt-opt-label' }, opt.label),
+                opt.description ? h('div', { className: 'dsh-sync-prompt-opt-desc' }, opt.description) : null
+              )
+            );
+          })
+        ) : null,
+        !isApprovalIntent ? h('input', {
+          className: 'dsh-sync-input',
+          value: draft.custom || '',
+          disabled: busy,
+          placeholder: options.length > 0 ? '输入你的答案（可选）' : '输入你的答案',
+          onChange: (e) => {
+            const val = e.target.value;
+            setDraft({ selected: q.multiSelect ? draft.selected : (val.trim() ? [] : draft.selected), custom: val });
+          },
+          onKeyDown: (e) => {
+            if (e.key === 'Enter' && !e.shiftKey) {
+              e.preventDefault();
+              onNextOrSubmit();
+            }
+          },
+        }) : null,
+        err ? h('div', { className: 'dsh-sync-prompt-err' }, err) : null,
+        h('div', { className: 'dsh-sync-prompt-foot' },
+          h('div', { className: 'dsh-sync-prompt-pager' },
+            questions.length > 1 ? h(React.Fragment, null,
+              h('button', { type: 'button', className: 'dsh-sync-btn small ghost', disabled: busy || safeIdx === 0, onClick: () => setIndex(Math.max(0, safeIdx - 1)) }, '‹'),
+              h('span', null, (safeIdx + 1) + ' / ' + questions.length),
+              h('button', { type: 'button', className: 'dsh-sync-btn small ghost', disabled: busy || safeIdx >= questions.length - 1, onClick: () => setIndex(Math.min(questions.length - 1, safeIdx + 1)) }, '›')
+            ) : null
+          ),
+          h('div', { className: 'dsh-sync-prompt-actions' },
+            !isApprovalIntent ? h('button', { type: 'button', className: 'dsh-sync-btn small ghost', disabled: busy, onClick: onSkip }, '跳过') : null,
+            h('button', { type: 'button', className: 'dsh-sync-btn small primary', disabled: busy || (!hasCurrentAnswer && safeIdx < questions.length - 1 && isApprovalIntent), onClick: onNextOrSubmit },
+              busy ? '提交中…' : (safeIdx < questions.length - 1 ? '下一题' : '提交回答')
+            )
+          )
+        )
+      );
+    }
+
     function RemoteStatusDock(props) {
       const store = useSyncStore();
       const [mode, setMode] = useState(readViewMode);
@@ -1884,6 +2124,10 @@ window.__ModuleLoader__.load({
       const online = isNodeOnline(store.snap, targetHostId);
       const running = Boolean(online && ((rs && rs.running) || (stream && stream.active)));
       const wasRunningOffline = Boolean(!online && rs && (rs.offlineInterrupted || rs.running));
+      const activePrompts = (sessionId && store.promptsBySession && Array.isArray(store.promptsBySession[sessionId]))
+        ? store.promptsBySession[sessionId].filter((p) => p && p.hostId && p.hostId !== localId)
+        : [];
+      const activePrompt = online && activePrompts.length > 0 ? activePrompts[0] : null;
 
       useEffect(() => {
         if (!isRemote || !sessionId || !pluginCtx) return;
@@ -1944,6 +2188,7 @@ window.__ModuleLoader__.load({
       const switchMode = (next) => { setMode(next); writeViewMode(next); };
 
       return h('div', { className: 'dsh-sync-native-dock' },
+        activePrompt ? h(RemotePromptCard, { prompt: activePrompt, hostLabel }) : null,
         h('div', { className: 'dsh-sync-dock-bar' },
           running ? h('span', { className: 'dsh-sync-spinner', style: { width: 12, height: 12, borderWidth: 1.8 } }) : h('span', { className: 'dsh-sync-dot ' + (online ? 'ok' : 'err') }),
           h('span', { className: 'dsh-sync-badge host' }, '运行于 ' + hostLabel),
@@ -1997,15 +2242,23 @@ window.__ModuleLoader__.load({
         }, h('span', { className: 'dsh-sync-dot ok' }), h('span', null, '已接管 · ' + localName));
       }
       const online = isNodeOnline(store.snap, rs.hostId);
+      const activePrompts = (sessionId && store.promptsBySession && Array.isArray(store.promptsBySession[sessionId]))
+        ? store.promptsBySession[sessionId].filter((p) => p && p.hostId && p.hostId !== localId)
+        : [];
+      const activePrompt = online && activePrompts.length > 0 ? activePrompts[0] : null;
       const running = Boolean(online && (rs.running || (store.streams[sessionId] && store.streams[sessionId].active)));
       const hostLabel = rs.hostLabel || rs.hostId;
-      const badgeText = !online ? ('已离线 · ' + hostLabel) : (running ? ('实时运行 · ' + hostLabel) : ('运行于 ' + hostLabel));
+      const badgeText = !online
+        ? ('已离线 · ' + hostLabel)
+        : activePrompt
+          ? ((activePrompt.kind === 'approval' ? '待审批 · ' : '待回答 · ') + hostLabel)
+          : (running ? ('实时运行 · ' + hostLabel) : ('运行于 ' + hostLabel));
       return h('button', {
         type: 'button',
         className: 'dsh-sync-hdr-badge',
-        title: !online ? ('对端主机 ' + hostLabel + ' 已离线，点击打开同步中心') : ('此会话运行于 ' + hostLabel + '，点击打开同步中心'),
+        title: !online ? ('对端主机 ' + hostLabel + ' 已离线，点击打开同步中心') : (activePrompt ? '对端有待处理的交互弹窗，可在下方直接选择或审批' : ('此会话运行于 ' + hostLabel + '，点击打开同步中心')),
         onClick: () => bus.setOpen(true),
-      }, h('span', { className: 'dsh-sync-dot ' + (!online ? 'err' : (running ? 'ok pulse' : 'ok')) }), h('span', null, badgeText));
+      }, h('span', { className: 'dsh-sync-dot ' + (!online ? 'err' : (activePrompt ? 'warn pulse' : (running ? 'ok pulse' : 'ok'))) }), h('span', null, badgeText));
     }
 
     return {

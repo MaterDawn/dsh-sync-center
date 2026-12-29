@@ -2,6 +2,15 @@
 
 All notable changes to `dsh-sync-center` will be documented in this file.
 
+## [2.0.1] - 2026-12-29
+
+### Added
+- **Interactive user-question & approval popup sync**: hooks `userQuestions.dispatch` and `approval.decide` on the owning host and mirrors active popups (`prompt.open` / `prompt.close`) in real time across all connected Hub & Node hosts, including Hub relay, manifest hydration on reconnect, and `continued` timed questions.
+- **Cross-host answering UI**: renders a native-styled interactive prompt card directly inside the remote session dock supporting single/multi-question pagination, single/multi-select options, option descriptions, plan/scope details, free-text answers, skip, and `allowed-once` / `rejected` approval decisions. Answering on either host resolves the tool call immediately and dismisses the popup on all other hosts.
+- **Headless host support**: when a headless host has no local answerer (`NO_PROVIDER` for questions or `'unavailable'` for approvals) while a remote peer is online, it waits for the remote answer instead of failing closed.
+- **Header badge indicator**: shows `待回答 · <host>` / `待审批 · <host>` with a pulsing amber dot while an interactive popup is pending.
+- **Portable test coverage**: added `test/prompt-sync.test.mjs` covering remote answering, local-first answering, headless `NO_PROVIDER`, approval allow/reject/unavailable, and offline cleanup.
+
 ## [2.0.0] - 2026-12-28
 
 First public open-source release.
