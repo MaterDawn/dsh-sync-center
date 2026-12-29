@@ -512,6 +512,29 @@ try {
   assert.equal(p2PresetCalls[1].preset, 'danger-full-access');
   p2Center.dispose();
 
+  // 13. v2.2.3 cursor > uiSeq reset after server restart (waitForUi + handleSseStream)
+  const rstCenter = makeCenter(homeA, { instanceId: 'server', role: 'hub', displayName: 'Server' });
+  rstCenter.uiSeq = 3;
+  rstCenter.uiRing = [{ seq: 1, type: 'status' }, { seq: 2, type: 'status' }, { seq: 3, type: 'status' }];
+  const pollRst = await rstCenter.waitForUi(999, 50);
+  assert.equal(pollRst.reset, true, 'waitForUi must return reset:true when cursor > uiSeq');
+  assert.equal(pollRst.cursor, 3);
+  const sseChunks = [];
+  const sseHandlers = {};
+  const mockReq = { on(ev, fn) { sseHandlers[ev] = fn; } };
+  const mockRes = {
+    writableEnded: false,
+    destroyed: false,
+    writeHead() {},
+    write(chunk) { sseChunks.push(String(chunk)); },
+    end() { this.writableEnded = true; },
+    on() {},
+  };
+  rstCenter.handleSseStream(mockReq, mockRes, 999);
+  assert.ok(sseChunks.some((c) => c.includes('"reset":true') && c.includes('"cursor":3')), 'handleSseStream must emit reset when cursor > uiSeq');
+  if (sseHandlers.close) sseHandlers.close();
+  rstCenter.dispose();
+
   center.dispose();
   centerB.dispose();
   console.log('v210-perf-context-ui.test.mjs: PASS');

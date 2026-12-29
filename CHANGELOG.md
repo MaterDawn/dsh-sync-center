@@ -2,6 +2,12 @@
 
 All notable changes to `dsh-sync-center` will be documented in this file.
 
+## [2.2.3] - 2026-12-29
+
+### Fixed
+- **Fix stale sidebar red dot after server restart / reconnect**: `waitForUi` and `handleSseStream` now emit `{ reset: true, cursor: uiSeq }` when a reconnecting browser presents `cursor > uiSeq` (e.g. after a server restart resets `uiSeq` to `0`).
+- **Keep sidebar trigger and Sync Center modal state aligned**: added `syncStore.ingestState(state)`, triggered a `refreshState()` immediately before re-entering the SSE loop after any disconnect, and had `Overlay` write fetched `/state` payloads back into `syncStore` (tracking `lastStoreVersionRef` to avoid redundant refreshes).
+
 ## [2.2.2] - 2026-12-29
 
 ### Fixed

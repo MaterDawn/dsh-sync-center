@@ -144,13 +144,17 @@ window.__ModuleLoader__.load({
         }
         return this.cachedView;
       },
+      ingestState(state) {
+        if (!state || typeof state !== 'object' || this.stopped) return;
+        this.snap = state;
+        this.indexSnap(state);
+        this.notify();
+      },
       async refreshState() {
         try {
           const state = await api('/state?lite=1');
           if (this.stopped) return null;
-          this.snap = state;
-          this.indexSnap(state);
-          this.notify();
+          this.ingestState(state);
           return state;
         } catch (_) {
           return null;
@@ -323,16 +327,25 @@ window.__ModuleLoader__.load({
           this.cursor = state ? (state.uiCursor || 0) : 0;
           await sleep(300);
           let sseFailures = 0;
+          let needResync = false;
           while (!this.stopped) {
             if (sseFailures < 3) {
+              if (needResync) {
+                const st = await this.refreshState();
+                if (this.stopped) break;
+                if (st) this.cursor = st.uiCursor || 0;
+                needResync = false;
+              }
               try {
                 await consumeSse();
                 sseFailures = 0;
+                needResync = true;
                 if (!this.stopped) await sleep(600);
                 continue;
               } catch (error) {
                 if (this.stopped || (error && error.name === 'AbortError')) break;
                 sseFailures += 1;
+                needResync = true;
               }
             }
             try {
@@ -341,6 +354,7 @@ window.__ModuleLoader__.load({
               if (result.reset) {
                 const st = await this.refreshState();
                 if (st) this.cursor = st.uiCursor || 0;
+                needResync = false;
                 continue;
               }
               if (typeof result.cursor === 'number') this.cursor = result.cursor;
@@ -348,6 +362,7 @@ window.__ModuleLoader__.load({
               sseFailures = 0;
             } catch (error) {
               if (this.stopped || (error && error.name === 'AbortError')) break;
+              needResync = true;
               await sleep(1600);
             }
           }
@@ -1530,6 +1545,7 @@ window.__ModuleLoader__.load({
       const noticeTimerRef = useRef(null);
       const panelRef = useRef(null);
       const lastFocusRef = useRef(null);
+      const lastStoreVersionRef = useRef(0);
 
       useEffect(() => bus.subscribe(setOpen), []);
 
@@ -1576,6 +1592,9 @@ window.__ModuleLoader__.load({
             const state = await api('/state');
             if (cancelled) return null;
             setSnap(state);
+            lastStoreVersionRef.current = syncStore.version + 1;
+            syncStore.ingestState(state);
+            lastStoreVersionRef.current = syncStore.version;
             return state;
           } catch (error) {
             if (!cancelled) setLoadError(error.message || String(error));
@@ -1589,10 +1608,10 @@ window.__ModuleLoader__.load({
             void loadFull();
           }, 350);
         };
-        let lastStoreVersion = syncStore.version;
+        lastStoreVersionRef.current = syncStore.version;
         const unsubStore = syncStore.subscribe(() => {
-          if (syncStore.version !== lastStoreVersion) {
-            lastStoreVersion = syncStore.version;
+          if (syncStore.version !== lastStoreVersionRef.current) {
+            lastStoreVersionRef.current = syncStore.version;
             scheduleRefresh();
           }
         });
@@ -1616,6 +1635,9 @@ window.__ModuleLoader__.load({
         try {
           const state = await api('/state');
           setSnap(state);
+          lastStoreVersionRef.current = syncStore.version + 1;
+          syncStore.ingestState(state);
+          lastStoreVersionRef.current = syncStore.version;
           return state;
         } catch (error) { showNotice(error.message || String(error), 'error'); return null; }
       }
