@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import http from 'node:http';
 import { WebSocketServer } from '../vendor/ws/wrapper.mjs';
 import { SyncCenter } from '../lib/sync-center.js';
-import { compactEvent, detectMemoryAdaptation, extractFirstTokenTime, resolveNodeBadgeLabels } from '../lib/util.js';
+import { compactEvent, detectMemoryAdaptation, extractFirstTokenTime, previewFromEvent, resolveNodeBadgeLabels } from '../lib/util.js';
 
 function makeTmpHome(prefix) {
   return mkdtempSync(join(tmpdir(), `dsh-sync-v210-${prefix}-`));
@@ -534,6 +534,44 @@ try {
   assert.ok(sseChunks.some((c) => c.includes('"reset":true') && c.includes('"cursor":3')), 'handleSseStream must emit reset when cursor > uiSeq');
   if (sseHandlers.close) sseHandlers.close();
   rstCenter.dispose();
+
+  // 14. v2.2.4 mirror permission/preset forwarding & previewFromEvent filtering
+  assert.equal(previewFromEvent({ type: 'user/message', data: { source: { kind: 'model-selection' }, content: [{ type: 'text', text: '[model changed: a -> b]' }] } }), null);
+  assert.equal(previewFromEvent({ type: 'user/message', data: { source: { kind: 'runtime-context' }, content: [{ type: 'text', text: 'ctx noise' }] } }), null);
+  assert.equal(previewFromEvent({ type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'real prompt' }] } }), 'real prompt');
+  assert.equal(previewFromEvent({ type: 'user/message', data: { content: [{ type: 'text', text: 'implicit user' }] } }), 'implicit user');
+
+  const fwdCenter = makeCenter(homeA, { instanceId: 'pc', role: 'node', displayName: 'PC' });
+  const fwdSid = 'session-perm-fwd-1';
+  const rpcCalls = [];
+  fwdCenter.link.online = true;
+  fwdCenter.mirrorSessionIds.add(fwdSid);
+  fwdCenter.sessions.set(fwdSid, {
+    id: fwdSid, hostId: 'server', folderKey: 'server:ws1', cwd: homeA, permissionPreset: 'danger-full-access', updatedAt: Date.now(),
+  });
+  fwdCenter.rpc = async (method, params, timeout, targetHostId) => {
+    rpcCalls.push({ method, params, timeout, targetHostId });
+    return { accepted: true };
+  };
+  const fakeMirrorSessObj = { id: fwdSid, header: { cwd: homeA } };
+  fwdCenter.onSessionEvent(fakeMirrorSessObj, { type: 'permission/preset', data: { preset: 'workspace-write' } });
+  assert.equal(rpcCalls.length, 1, 'mirror permission/preset must forward to owner via task.setPermission');
+  assert.equal(rpcCalls[0].method, 'task.setPermission');
+  assert.deepEqual(rpcCalls[0].params, { sessionId: fwdSid, preset: 'workspace-write' });
+  assert.equal(rpcCalls[0].targetHostId, 'server');
+  assert.equal(fwdCenter.sessions.get(fwdSid).permissionPreset, 'workspace-write');
+
+  // Guarded paths must NOT echo back
+  fwdCenter.applyingPermissionSessions.add(fwdSid);
+  fwdCenter.onSessionEvent(fakeMirrorSessObj, { type: 'permission/preset', data: { preset: 'danger-full-access' } });
+  fwdCenter.applyingPermissionSessions.delete(fwdSid);
+  assert.equal(rpcCalls.length, 1, 'applyingPermissionSessions must block echo');
+
+  fwdCenter.materializingSessions.add(fwdSid);
+  fwdCenter.onSessionEvent(fakeMirrorSessObj, { type: 'permission/preset', data: { preset: 'danger-full-access' } });
+  fwdCenter.materializingSessions.delete(fwdSid);
+  assert.equal(rpcCalls.length, 1, 'materializingSessions must block echo');
+  fwdCenter.dispose();
 
   center.dispose();
   centerB.dispose();

@@ -2,6 +2,12 @@
 
 All notable changes to `dsh-sync-center` will be documented in this file.
 
+## [2.2.4] - 2026-12-29
+
+### Fixed
+- **Forward mirror-side `permission/preset` switches to owning host**: DSH 0.4's composer permission picker submits `/permission <preset>` directly instead of calling `permissionPresets.setPreset`. Added a `permission/preset` listener in the mirror branch of `onSessionEvent` (guarded by `materializingSessions` and `applyingPermissionSessions` to prevent feedback loops) so permission changes on a mirror immediately invoke `task.setPermission` on the owning host and update `summary.permissionPreset`. Also flushed the durable session log after `setPermissionOnLocal`.
+- **Keep system notices out of session previews**: `previewFromEvent` now ignores non-human `user/message` events (`source.kind !== 'user'`), preventing `[model changed: ...]` and context injection notices from overwriting the real conversation preview in `RemoteDock` and session lists.
+
 ## [2.2.3] - 2026-12-29
 
 ### Fixed
