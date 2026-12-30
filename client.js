@@ -759,7 +759,7 @@ window.__ModuleLoader__.load({
   box-sizing: border-box;
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   width: 100%;
   min-width: 0;
   min-height: calc(33px + var(--dsh-content-font-delta, 0px));
@@ -781,12 +781,24 @@ window.__ModuleLoader__.load({
   .dsh-sync-turn-proc:hover:not(:disabled) {
     color: var(--dsw-alias-label-secondary);
   }
+  .dsh-sync-turn-proc:hover:not(:disabled) .dsh-sync-turn-model-pill {
+    border-color: color-mix(in srgb, var(--dsw-alias-brand-primary, #4d6bfe) 38%, var(--dsw-alias-border-l1, rgba(0, 0, 0, 0.22)));
+    background: color-mix(in srgb, var(--dsw-alias-brand-primary, #4d6bfe) 13%, var(--dsw-alias-bg-surface-secondary, rgba(15, 23, 42, 0.08)));
+  }
+  .dsh-sync-turn-proc:hover:not(:disabled) .dsh-sync-turn-model-pill.is-error {
+    border-color: color-mix(in srgb, #dc2626 48%, transparent);
+    background: color-mix(in srgb, #dc2626 14%, transparent);
+  }
+  .dsh-sync-turn-proc:hover:not(:disabled) .dsh-sync-turn-model-pill.is-stopped {
+    border-color: color-mix(in srgb, #d97706 48%, transparent);
+    background: color-mix(in srgb, #d97706 14%, transparent);
+  }
 }
 .dsh-sync-turn-proc-left {
   display: inline-flex;
   align-items: center;
   min-width: 0;
-  flex: 0 1 auto;
+  flex: 0 0 auto;
 }
 .dsh-sync-turn-proc-label {
   min-width: 0;
@@ -810,22 +822,23 @@ window.__ModuleLoader__.load({
 }
 .dsh-sync-turn-proc[data-open] .dsh-sync-turn-proc-chev { transform: rotate(180deg); }
 .dsh-sync-turn-model-pill {
-  margin-left: auto;
+  margin-left: 2px;
   flex: 0 1 auto;
   min-width: 0;
-  max-width: min(360px, 58%);
-  height: 22px;
-  padding: 0 8px 0 6px;
+  max-width: min(400px, 68%);
+  height: 23px;
+  padding: 0 9px 0 7px;
   border-radius: 999px;
-  border: 1px solid var(--dsw-alias-border-l2, rgba(0, 0, 0, 0.08));
-  background: color-mix(in srgb, var(--dsw-alias-bg-surface-secondary, rgba(127, 127, 127, 0.08)) 82%, transparent);
-  color: var(--dsw-alias-label-secondary);
-  font-size: 11.5px;
+  border: 1px solid color-mix(in srgb, var(--dsw-alias-brand-primary, #4d6bfe) 26%, var(--dsw-alias-border-l1, rgba(0, 0, 0, 0.16)));
+  background: color-mix(in srgb, var(--dsw-alias-brand-primary, #4d6bfe) 9%, var(--dsw-alias-bg-surface-secondary, rgba(15, 23, 42, 0.06)));
+  color: var(--dsw-alias-label-primary, #1f2329);
+  font-size: 12px;
   line-height: 1;
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  transition: border-color 120ms ease, background 120ms ease;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06);
+  transition: border-color 120ms ease, background 120ms ease, box-shadow 120ms ease;
 }
 .dsh-sync-turn-model-icon {
   flex: none;
@@ -835,13 +848,15 @@ window.__ModuleLoader__.load({
   color: var(--dsw-alias-brand-primary, #4d6bfe);
 }
 .dsh-sync-turn-model-pill.is-error {
-  border-color: color-mix(in srgb, #dc2626 24%, var(--dsw-alias-border-l2, transparent));
-  background: color-mix(in srgb, #dc2626 6%, transparent);
+  border-color: color-mix(in srgb, #dc2626 38%, transparent);
+  background: color-mix(in srgb, #dc2626 11%, transparent);
+  color: color-mix(in srgb, #b91c1c 65%, var(--dsw-alias-label-primary, #1f2329));
 }
 .dsh-sync-turn-model-pill.is-error .dsh-sync-turn-model-icon { color: #dc2626; }
 .dsh-sync-turn-model-pill.is-stopped {
-  border-color: color-mix(in srgb, #d97706 24%, var(--dsw-alias-border-l2, transparent));
-  background: color-mix(in srgb, #d97706 6%, transparent);
+  border-color: color-mix(in srgb, #d97706 38%, transparent);
+  background: color-mix(in srgb, #d97706 11%, transparent);
+  color: color-mix(in srgb, #b45309 65%, var(--dsw-alias-label-primary, #1f2329));
 }
 .dsh-sync-turn-model-pill.is-stopped .dsh-sync-turn-model-icon { color: #d97706; }
 .dsh-sync-turn-model-name {
@@ -849,21 +864,22 @@ window.__ModuleLoader__.load({
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-weight: 500;
+  font-weight: 600;
   letter-spacing: -0.005em;
 }
 .dsh-sync-turn-model-effort {
   flex: none;
-  padding-left: 5px;
+  padding-left: 6px;
   margin-left: 1px;
-  border-left: 1px solid var(--dsw-alias-border-l2, rgba(127, 127, 127, 0.2));
-  font-size: 10.5px;
+  border-left: 1px solid color-mix(in srgb, currentColor 22%, transparent);
+  font-size: 11px;
+  font-weight: 600;
   font-family: var(--ds-font-family-code);
-  color: var(--dsw-alias-label-tertiary);
-  opacity: 0.9;
+  color: var(--dsw-alias-label-secondary, #4e5969);
+  opacity: 0.95;
 }
 @media (max-width: 640px) {
-  .dsh-sync-turn-model-pill { max-width: 54%; font-size: 11px; padding: 0 6px 0 5px; }
+  .dsh-sync-turn-model-pill { max-width: 60%; font-size: 11px; height: 21px; padding: 0 7px 0 6px; }
 }
 @media (prefers-reduced-motion: reduce) {
   .dsh-sync-turn-proc,
@@ -3472,7 +3488,7 @@ window.__ModuleLoader__.load({
           if (!e) return '';
           const lower = e.toLowerCase();
           if (lower === 'low') return 'Low';
-          if (lower === 'medium') return 'Med';
+          if (lower === 'medium') return 'Medium';
           if (lower === 'high') return 'High';
           if (lower === 'xhigh') return 'XHigh';
           if (lower === 'max') return 'Max';
@@ -3505,7 +3521,13 @@ window.__ModuleLoader__.load({
           }
           const rawName = (matchedModel && matchedModel.name) ? String(matchedModel.name).trim() : mod;
           const provName = (matchedGroup && matchedGroup.name) ? String(matchedGroup.name).trim() : prov;
-          const effort = formatEffortLabel(info.reasoningEffort);
+          const rawEffort = String(info.reasoningEffort || '').trim();
+          const matchedEffort = (rawEffort && matchedModel && matchedModel.reasoning && Array.isArray(matchedModel.reasoning.efforts))
+            ? matchedModel.reasoning.efforts.find((item) => item && item.id === rawEffort)
+            : null;
+          const effort = (matchedEffort && matchedEffort.name)
+            ? String(matchedEffort.name).trim()
+            : formatEffortLabel(rawEffort);
           const title = [provName, rawName, effort].filter(Boolean).join(' · ');
           return { name: rawName, effort, title };
         };
@@ -3526,8 +3548,8 @@ window.__ModuleLoader__.load({
           parts.push({ text: String(seconds), numeric: true }, { text: safeT('duration.secondUnit', '秒'), numeric: false });
           return parts;
         };
-        const MODEL_SPARK_ICON = () => h('svg', { width: 12, height: 12, viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': true },
-          h('path', { d: 'M8 1.5l1.55 4.2L13.75 7.25l-4.2 1.55L8 13l-1.55-4.2L2.25 7.25l4.2-1.55L8 1.5z', stroke: 'currentColor', strokeWidth: 1.35, strokeLinejoin: 'round' })
+        const MODEL_SPARK_ICON = () => h('svg', { width: 12.5, height: 12.5, viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': true },
+          h('path', { d: 'M8 1.5l1.55 4.2L13.75 7.25l-4.2 1.55L8 13l-1.55-4.2L2.25 7.25l4.2-1.55L8 1.5z', stroke: 'currentColor', strokeWidth: 1.55, strokeLinejoin: 'round' })
         );
         const CHEVRON_DOWN_ICON = () => h('svg', { className: 'dsh-sync-turn-proc-chev', width: 14, height: 14, viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': true },
           h('path', { d: 'M4 6l4 4 4-4', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round' })
@@ -3552,7 +3574,9 @@ window.__ModuleLoader__.load({
           if (!cs) return null;
           if (typeof cs.getSnapshot === 'function') {
             const snap = cs.getSnapshot();
-            return (snap && Array.isArray(snap.groups)) ? snap.groups : null;
+            if (snap && snap.value && Array.isArray(snap.value.groups)) return snap.value.groups;
+            if (snap && Array.isArray(snap.groups)) return snap.groups;
+            return null;
           }
           return null;
         };
@@ -3571,6 +3595,10 @@ window.__ModuleLoader__.load({
                 }
               };
               syncCatalog();
+              const initial = readCatalogGroupsFrom(md);
+              if ((!initial || initial.length === 0) && typeof md.readCatalog === 'function') {
+                void Promise.resolve(md.readCatalog()).then(() => syncCatalog()).catch(() => {});
+              }
               if (typeof cs.subscribe === 'function') {
                 const unsub = cs.subscribe(syncCatalog);
                 if (mdCtx.effect) {

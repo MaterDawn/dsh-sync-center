@@ -2,6 +2,13 @@
 
 All notable changes to `dsh-sync-center` will be documented in this file.
 
+## [2.2.9] - 2026-12-30
+
+### Fixed & Changed
+- **Align turn model pill display name and effort with composer**: read `modelDirectories.catalogState.getSnapshot().value.groups` (matching `@deepseek-ai/dsh-client-ui-model-selection`'s `ModelCatalogState` shape), trigger `readCatalog()` automatically when empty, and look up advertised effort names (falling back to `'Medium'` instead of `'Med'`).
+- **Move model pill beside turn status label**: removed `margin-left: auto` and locked `.dsh-sync-turn-proc-left` width (`flex: 0 0 auto`) so the pill renders immediately next to `已完成，用时 ... ⌄` / `处理失败` / `已停止`.
+- **Strengthen pill visual styling**: bumped typography (`12px` / `font-weight: 600`), icon stroke weight (`1.55`), subtle brand/semantic tinted borders & backgrounds (including hover emphasis and error/stopped tones), and soft elevation shadow while staying consistent with DSH theme tokens.
+
 ## [2.2.8] - 2026-12-30
 
 ### Fixed
