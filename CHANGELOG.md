@@ -2,6 +2,15 @@
 
 All notable changes to `dsh-sync-center` will be documented in this file.
 
+## [2.2.8] - 2026-12-30
+
+### Fixed
+- **Fix Cordis lifecycle injection and reactive hooks for per-turn model pill**:
+  - Deferred `dsh-sync:model-trace` and `dsh-sync:turn-model` registration via `ctx.inject(['uiConversation'], ...)` instead of synchronous `ctx.get('uiConversation')` during `apply(ctx)`.
+  - Added reactive `modelCatalogStore` wired through `ctx.inject(['modelDirectories'], ...)` so friendly model names update whenever the model catalog finishes loading.
+  - Updated `TurnProcessWithModelView` to call `props.useTurnData('dsh-sync:turn-model')` and `props.useProjection('modelSelection')` reactively before falling back to `turn.data` and session projection snapshots.
+  - Logged registration/injection errors with `console.warn` instead of swallowing them silently.
+
 ## [2.2.7] - 2026-12-30
 
 ### Fixed

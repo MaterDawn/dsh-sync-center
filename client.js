@@ -3533,8 +3533,71 @@ window.__ModuleLoader__.load({
           h('path', { d: 'M4 6l4 4 4-4', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round' })
         );
 
-        const uiConv = ctx.get && ctx.get('uiConversation');
-        if (uiConv && uiConv.events && typeof uiConv.events.register === 'function') {
+        const modelCatalogStore = {
+          groups: [],
+          listeners: new Set(),
+          setGroups(groups) {
+            this.groups = Array.isArray(groups) ? groups : [];
+            for (const fn of this.listeners) {
+              try { fn(this.groups); } catch (_) { /* ignore */ }
+            }
+          },
+          subscribe(fn) {
+            this.listeners.add(fn);
+            return () => { this.listeners.delete(fn); };
+          },
+        };
+        const readCatalogGroupsFrom = (md) => {
+          const cs = md && md.catalogState;
+          if (!cs) return null;
+          if (typeof cs.getSnapshot === 'function') {
+            const snap = cs.getSnapshot();
+            return (snap && Array.isArray(snap.groups)) ? snap.groups : null;
+          }
+          return null;
+        };
+        if (typeof ctx.inject === 'function') {
+          ctx.inject(['modelDirectories'], (mdCtx) => {
+            try {
+              const md = mdCtx.modelDirectories || (mdCtx.get && mdCtx.get('modelDirectories'));
+              const cs = md && md.catalogState;
+              if (!cs) return;
+              const syncCatalog = () => {
+                try {
+                  const groups = readCatalogGroupsFrom(md);
+                  if (groups) modelCatalogStore.setGroups(groups);
+                } catch (err) {
+                  console.warn('[dsh-sync-center] modelDirectories snapshot failed:', err);
+                }
+              };
+              syncCatalog();
+              if (typeof cs.subscribe === 'function') {
+                const unsub = cs.subscribe(syncCatalog);
+                if (mdCtx.effect) {
+                  mdCtx.effect(() => () => {
+                    try { unsub(); } catch (_) { /* ignore */ }
+                  }, 'dsh-sync-center: model-catalog');
+                }
+              }
+            } catch (err) {
+              console.warn('[dsh-sync-center] modelDirectories inject failed:', err);
+            }
+          });
+        } else {
+          try {
+            const md = ctx.get && ctx.get('modelDirectories');
+            const groups = readCatalogGroupsFrom(md);
+            if (groups) modelCatalogStore.setGroups(groups);
+          } catch (err) {
+            console.warn('[dsh-sync-center] modelDirectories read failed:', err);
+          }
+        }
+
+        const registerTurnModelEvents = (uiConv) => {
+          if (!uiConv || !uiConv.events || typeof uiConv.events.register !== 'function') {
+            console.warn('[dsh-sync-center] uiConversation.events.register unavailable');
+            return;
+          }
           try {
             uiConv.events.register({
               kind: 'dsh-sync:model-trace',
@@ -3586,7 +3649,9 @@ window.__ModuleLoader__.load({
               },
               update(context) { return context.state; },
             });
-          } catch (_) { /* ignore duplicate registration on live reload */ }
+          } catch (err) {
+            console.warn('[dsh-sync-center] register dsh-sync:model-trace failed:', err);
+          }
 
           try {
             uiConv.events.register({
@@ -3627,7 +3692,26 @@ window.__ModuleLoader__.load({
                 };
               },
             });
-          } catch (_) { /* ignore duplicate registration on live reload */ }
+          } catch (err) {
+            console.warn('[dsh-sync-center] register dsh-sync:turn-model failed:', err);
+          }
+        };
+
+        if (typeof ctx.inject === 'function') {
+          ctx.inject(['uiConversation'], (convCtx) => {
+            try {
+              const uiConv = convCtx.uiConversation || (convCtx.get && convCtx.get('uiConversation'));
+              registerTurnModelEvents(uiConv);
+            } catch (err) {
+              console.warn('[dsh-sync-center] uiConversation inject failed:', err);
+            }
+          });
+        } else {
+          try {
+            registerTurnModelEvents(ctx.get && ctx.get('uiConversation'));
+          } catch (err) {
+            console.warn('[dsh-sync-center] uiConversation lookup failed:', err);
+          }
         }
 
         function TurnProcessWithModelView(props) {
@@ -3635,32 +3719,38 @@ window.__ModuleLoader__.load({
           const turnProcess = props && props.turnProcess;
           const t = props && props.t;
           const sessionId = props && props.sessionId;
+          const hookedTurnModel = (props && typeof props.useTurnData === 'function')
+            ? props.useTurnData('dsh-sync:turn-model')
+            : null;
+          const hookedModelSel = (props && typeof props.useProjection === 'function')
+            ? props.useProjection('modelSelection')
+            : null;
           const [catalogGroups, setCatalogGroups] = useState(() => {
+            if (modelCatalogStore.groups.length > 0) return modelCatalogStore.groups;
             try {
               const md = ctx.get && ctx.get('modelDirectories');
-              const snap = md && md.catalogState && typeof md.catalogState.getSnapshot === 'function' ? md.catalogState.getSnapshot() : null;
-              return (snap && Array.isArray(snap.groups)) ? snap.groups : [];
+              return readCatalogGroupsFrom(md) || [];
             } catch (_) { return []; }
           });
 
           useEffect(() => {
             ensureStyle();
-            let unsub = null;
-            try {
-              const md = ctx.get && ctx.get('modelDirectories');
-              const cs = md && md.catalogState;
-              if (cs && typeof cs.subscribe === 'function') {
-                const sync = () => {
-                  try {
-                    const snap = cs.getSnapshot();
-                    if (snap && Array.isArray(snap.groups)) setCatalogGroups(snap.groups);
-                  } catch (_) { /* ignore */ }
-                };
-                sync();
-                unsub = cs.subscribe(sync);
-              }
-            } catch (_) { /* ignore */ }
-            return () => { if (typeof unsub === 'function') { try { unsub(); } catch (_) { /* ignore */ } } };
+            if (modelCatalogStore.groups.length > 0) {
+              setCatalogGroups(modelCatalogStore.groups);
+            } else {
+              try {
+                const md = ctx.get && ctx.get('modelDirectories');
+                const groups = readCatalogGroupsFrom(md);
+                if (groups && groups.length > 0) {
+                  modelCatalogStore.setGroups(groups);
+                  setCatalogGroups(groups);
+                }
+              } catch (_) { /* ignore */ }
+            }
+            const unsub = modelCatalogStore.subscribe((groups) => {
+              setCatalogGroups(groups);
+            });
+            return () => { unsub(); };
           }, []);
 
           if (!turnProcess) return null;
@@ -3698,13 +3788,22 @@ window.__ModuleLoader__.load({
               ? safeText('message.turnProcess.failed', '处理失败')
               : safeText('message.turnProcess.worked', '已完成');
 
-          let turnModel = null;
-          try {
-            if (turn.data && typeof turn.data.get === 'function') {
-              turnModel = turn.data.get('dsh-sync:turn-model') || null;
-            }
-          } catch (_) { turnModel = null; }
-          if (!turnModel || !turnModel.model) {
+          let turnModel = (hookedTurnModel && hookedTurnModel.model) ? hookedTurnModel : null;
+          if (!turnModel) {
+            try {
+              if (turn.data && typeof turn.data.get === 'function') {
+                const direct = turn.data.get('dsh-sync:turn-model') || null;
+                if (direct && direct.model) turnModel = direct;
+              }
+            } catch (_) { turnModel = null; }
+          }
+          if (!turnModel && hookedModelSel) {
+            const pick = (hookedModelSel.lastUsed && hookedModelSel.lastUsed.model)
+              ? hookedModelSel.lastUsed
+              : (hookedModelSel.pending && hookedModelSel.pending.model ? hookedModelSel.pending : null);
+            if (pick) turnModel = pick;
+          }
+          if (!turnModel) {
             try {
               const sessionsSvc = ctx.get && ctx.get('sessions');
               const binding = sessionsSvc && typeof sessionsSvc.binding === 'function' && sessionId ? sessionsSvc.binding(sessionId) : null;
@@ -3763,7 +3862,9 @@ window.__ModuleLoader__.load({
             locale: 'chat',
             priority: -10,
           }, TurnProcessWithModelView));
-        } catch (_) { /* optional slot on minimal shells */ }
+        } catch (err) {
+          console.warn('[dsh-sync-center] conversation.chat.node inject failed:', err);
+        }
       },
     };
   },
