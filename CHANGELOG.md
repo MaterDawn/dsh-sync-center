@@ -2,6 +2,13 @@
 
 All notable changes to `dsh-sync-center` will be documented in this file.
 
+## [2.2.5] - 2026-12-30
+
+### Fixed
+- **Prevent `SessionFormatError: system/message requires a protected first surface head` on mirror sessions**: brand-new mirror sessions now seed a protected `system/message` head (`surfaceOp: 'append'`, matching an open `turn`/`step`) before their first surface event (`user/message`, `developer/message`, `assistant/message`, or `tool/result`), so DSH v3/v4 log validation stays valid even if a local turn later executes on the session. Existing mirrors whose first surface event is already a non-system message are left untouched.
+- **Stop `@deepseek-ai/dsh-session-auto-resume` from mis-resuming mirror sessions**: added `pruneMirrorAutoResumeMarkers()` (run on startup and dispose) to remove remote mirror IDs from `storages/session_auto_resume.json` (`tables.running`) and dismiss pending auto-resume entries for mirror sessions.
+- **Thorough corrupt-mirror auto-healing**: `removeMirrorSessionDirs()` now also deletes `storages/session_projcache/sessions/<id>.json`, and `installNativeRouteHooks()` wraps `sessionQuery.observeSession` to auto-heal and retry once if a mirror session fails to load with `corrupt` or `SessionFormatError`.
+
 ## [2.2.4] - 2026-12-29
 
 ### Fixed

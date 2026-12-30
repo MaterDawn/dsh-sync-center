@@ -573,6 +573,131 @@ try {
   assert.equal(rpcCalls.length, 1, 'materializingSessions must block echo');
   fwdCenter.dispose();
 
+  // 15. v2.2.5 protected system/message head, projcache cleanup, auto-resume marker pruning & observeSession auto-heal
+  const shCenter = makeCenter(homeA, { instanceId: 'pc', role: 'node', displayName: 'PC' });
+  const shSid = 'session-syshead-1';
+  const shAppended = [];
+  const shSess = {
+    id: shSid,
+    seq: 0,
+    log: [],
+    projections: { values: {} },
+    snapshotEvents() { return this.log; },
+    append(type, data, opts) {
+      this.seq += 1;
+      const rec = { seq: this.seq, time: Date.now(), type, data, ...(opts || {}) };
+      this.log.push(rec);
+      shAppended.push(rec);
+    },
+  };
+  shCenter.proxyWorkspacesByFolderKey.set('server:ws1', {
+    localWorkspaceId: 'local-ws1', localProxyPath: homeA, folderKey: 'server:ws1', hostId: 'server',
+  });
+  shCenter.ctx.workspaceRegistry.get = () => ({ id: 'local-ws1', path: homeA, title: '服务器任务', sessionIds: [shSid] });
+  shCenter.ctx.get = (name) => {
+    if (name === 'sessions') return { get: (id) => (id === shSid ? shSess : null) };
+    return undefined;
+  };
+  shCenter.sessions.set(shSid, {
+    id: shSid, hostId: 'server', folderKey: 'server:ws1', cwd: homeA, blank: false, running: false, lastSeq: 0, updatedAt: Date.now(),
+  });
+  shCenter.scheduleMaterializeRemoteSession = () => {};
+  const shNow = Date.now() - 5000;
+  shCenter.handleRemoteSessionEvent({ sessionId: shSid, event: { seq: 1, time: shNow, type: 'turn/start', data: { turn: 1 } } });
+  shCenter.handleRemoteSessionEvent({ sessionId: shSid, event: { seq: 2, time: shNow + 10, type: 'step/start', data: { turn: 1, step: 1 } } });
+  shCenter.handleRemoteSessionEvent({ sessionId: shSid, event: { seq: 3, time: shNow + 20, type: 'user/message', surfaceOp: 'append', data: { role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'first msg' }] } } });
+  shCenter.handleRemoteSessionEvent({ sessionId: shSid, event: { seq: 4, time: shNow + 30, type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } } });
+  await shCenter._materializeRemoteSessionInner(shSid);
+  const firstSysIdx = shAppended.findIndex((e) => e.type === 'system/message');
+  const firstUserIdx = shAppended.findIndex((e) => e.type === 'user/message');
+  assert.ok(firstSysIdx >= 0 && firstSysIdx < firstUserIdx, 'system/message head must precede first user/message');
+  assert.equal(shAppended[firstSysIdx].surfaceOp, 'append');
+  assert.equal(shAppended[firstSysIdx].data.message.role, 'system');
+  // Second turn must NOT add another system/message
+  shCenter.handleRemoteSessionEvent({ sessionId: shSid, event: { seq: 5, time: shNow + 40, type: 'turn/start', data: { turn: 2 } } });
+  shCenter.handleRemoteSessionEvent({ sessionId: shSid, event: { seq: 6, time: shNow + 50, type: 'user/message', surfaceOp: 'append', data: { role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'second msg' }] } } });
+  await shCenter._materializeRemoteSessionInner(shSid);
+  assert.equal(shAppended.filter((e) => e.type === 'system/message').length, 1, 'must emit protected system/message head only once');
+
+  // Existing mirror whose first surface event is already user/message must NOT get mid-log system/message
+  const legSid = 'session-legacy-1';
+  const legAppended = [];
+  const legSess = {
+    id: legSid,
+    seq: 1,
+    log: [{ seq: 1, type: 'user/message', surfaceOp: 'append', data: { role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'old' }] } }],
+    projections: { values: {} },
+    snapshotEvents() { return this.log; },
+    append(type, data, opts) {
+      this.seq += 1;
+      const rec = { seq: this.seq, type, data, ...(opts || {}) };
+      this.log.push(rec);
+      legAppended.push(rec);
+    },
+  };
+  shCenter.ctx.workspaceRegistry.get = () => ({ id: 'local-ws1', path: homeA, title: '服务器任务', sessionIds: [shSid, legSid] });
+  shCenter.ctx.get = (name) => {
+    if (name === 'sessions') return { get: (id) => (id === shSid ? shSess : id === legSid ? legSess : null) };
+    return undefined;
+  };
+  shCenter.sessions.set(legSid, {
+    id: legSid, hostId: 'server', folderKey: 'server:ws1', cwd: homeA, blank: false, running: false, lastSeq: 0, updatedAt: Date.now(),
+  });
+  shCenter.handleRemoteSessionEvent({ sessionId: legSid, event: { seq: 2, time: shNow + 60, type: 'user/message', surfaceOp: 'append', data: { role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'new' }] } } });
+  await shCenter._materializeRemoteSessionInner(legSid);
+  assert.equal(legAppended.filter((e) => e.type === 'system/message').length, 0, 'must never insert system/message into existing non-headed surface');
+
+  // removeMirrorSessionDirs must remove both mirror dir and projcache json
+  const { mkdirSync: mkd } = await import('node:fs');
+  const mirrorDir = join(homeA, 'sessions', '--dsh-sync-remote-workspaces-server--', 'session-rm-1');
+  const projFile = join(homeA, 'storages', 'session_projcache', 'sessions', 'session-rm-1.json');
+  mkd(mirrorDir, { recursive: true });
+  mkd(join(homeA, 'storages', 'session_projcache', 'sessions'), { recursive: true });
+  writeFileSync(join(mirrorDir, 'session.v4.jsonl.zstd'), 'x');
+  writeFileSync(projFile, '{}');
+  assert.equal(shCenter.removeMirrorSessionDirs('session-rm-1'), 1);
+  assert.equal(existsSync(mirrorDir), false);
+  assert.equal(existsSync(projFile), false, 'projcache file must also be removed');
+
+  // pruneMirrorAutoResumeMarkers must drop mirror IDs and keep local IDs
+  const arFile = join(homeA, 'storages', 'session_auto_resume.json');
+  writeFileSync(arFile, JSON.stringify({
+    unit: { name: 'session_auto_resume', version: 1 },
+    global: { settled: true },
+    tables: {
+      running: {
+        [shSid]: { title: 'Remote Mirror' },
+        'session-local-keep': { title: 'Local Task' },
+      },
+      runs: {},
+    },
+  }));
+  const pruned = shCenter.pruneMirrorAutoResumeMarkers();
+  assert.equal(pruned, 1);
+  const arAfter = JSON.parse(readFileSync(arFile, 'utf8'));
+  assert.equal(shSid in arAfter.tables.running, false);
+  assert.equal('session-local-keep' in arAfter.tables.running, true);
+
+  // Wrapped sessionQuery.observeSession auto-heals corrupt mirror once and retries
+  let obsCalls = 0;
+  let healedCalled = 0;
+  const fakeSq = {
+    async observeSession(id) {
+      obsCalls += 1;
+      if (obsCalls === 1) throw new Error('stored log is corrupt: SessionFormatError: system/message requires a protected first surface head');
+      return { id, ok: true };
+    },
+  };
+  shCenter.ctx.sessionController = { async prompt() { return {}; } };
+  shCenter.ctx.get = (name) => (name === 'sessionQuery' ? fakeSq : undefined);
+  shCenter.materializeRemoteSession = async () => { healedCalled += 1; };
+  shCenter.installNativeRouteHooks();
+  const obsRes = await fakeSq.observeSession(shSid);
+  assert.equal(obsRes.ok, true);
+  assert.equal(obsCalls, 2);
+  assert.equal(healedCalled, 1);
+  shCenter.dispose();
+
   center.dispose();
   centerB.dispose();
   console.log('v210-perf-context-ui.test.mjs: PASS');
