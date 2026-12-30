@@ -2,6 +2,11 @@
 
 All notable changes to `dsh-sync-center` will be documented in this file.
 
+## [2.2.10] - 2026-12-30
+
+### Changed
+- **Make turn model pill completely non-interactive**: moved `.dsh-sync-turn-model-pill` outside the `<button class="dsh-sync-turn-proc">` into a static sibling inside a `.dsh-sync-turn-proc-row` flex container, set `cursor: default`, and removed pill hover/transition rules so clicking or hovering the pill has zero reaction while the left status label remains collapsible.
+
 ## [2.2.9] - 2026-12-30
 
 ### Fixed & Changed

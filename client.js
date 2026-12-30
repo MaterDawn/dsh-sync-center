@@ -755,7 +755,7 @@ window.__ModuleLoader__.load({
   white-space: nowrap;
   border: 0;
 }
-.dsh-sync-turn-proc {
+.dsh-sync-turn-proc-row {
   box-sizing: border-box;
   display: flex;
   align-items: center;
@@ -764,34 +764,30 @@ window.__ModuleLoader__.load({
   min-width: 0;
   min-height: calc(33px + var(--dsh-content-font-delta, 0px));
   padding: 0 0 8px;
-  border: none;
   border-bottom: 0.5px solid var(--dsw-alias-border-l2);
+  -webkit-user-select: none;
+  user-select: none;
+}
+.dsh-sync-turn-proc {
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 auto;
+  min-width: 0;
+  padding: 0;
+  border: none;
   background: none;
   color: var(--dsw-alias-label-tertiary);
   font: inherit;
   font-size: var(--dsh-content-font-size, 14px);
   cursor: pointer;
   text-align: left;
-  -webkit-user-select: none;
-  user-select: none;
   transition: color 100ms ease;
 }
 .dsh-sync-turn-proc:disabled { cursor: default; }
 @media (hover: hover) {
   .dsh-sync-turn-proc:hover:not(:disabled) {
     color: var(--dsw-alias-label-secondary);
-  }
-  .dsh-sync-turn-proc:hover:not(:disabled) .dsh-sync-turn-model-pill {
-    border-color: color-mix(in srgb, var(--dsw-alias-brand-primary, #4d6bfe) 38%, var(--dsw-alias-border-l1, rgba(0, 0, 0, 0.22)));
-    background: color-mix(in srgb, var(--dsw-alias-brand-primary, #4d6bfe) 13%, var(--dsw-alias-bg-surface-secondary, rgba(15, 23, 42, 0.08)));
-  }
-  .dsh-sync-turn-proc:hover:not(:disabled) .dsh-sync-turn-model-pill.is-error {
-    border-color: color-mix(in srgb, #dc2626 48%, transparent);
-    background: color-mix(in srgb, #dc2626 14%, transparent);
-  }
-  .dsh-sync-turn-proc:hover:not(:disabled) .dsh-sync-turn-model-pill.is-stopped {
-    border-color: color-mix(in srgb, #d97706 48%, transparent);
-    background: color-mix(in srgb, #d97706 14%, transparent);
   }
 }
 .dsh-sync-turn-proc-left {
@@ -838,7 +834,7 @@ window.__ModuleLoader__.load({
   align-items: center;
   gap: 5px;
   box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06);
-  transition: border-color 120ms ease, background 120ms ease, box-shadow 120ms ease;
+  cursor: default;
 }
 .dsh-sync-turn-model-icon {
   flex: none;
@@ -3848,28 +3844,30 @@ window.__ModuleLoader__.load({
 
           return h(React.Fragment, null,
             h('span', { className: 'dsh-sync-sr-only', role: 'status', 'aria-live': 'polite', 'aria-atomic': 'true' }, announcement),
-            h('button', {
-              type: 'button',
-              className: 'dsh-sync-turn-proc',
-              'data-open': open || undefined,
-              'data-turn-process': nodeData.turn,
-              'data-turn-process-messages': nodeData.messageCount,
-              'data-turn-process-tool-calls': nodeData.toolCallCount,
-              'data-turn-process-subagents': nodeData.subagentCount,
-              disabled: !canCollapse,
-              'aria-expanded': turnProcess.hasContent ? open : undefined,
-              onClick: (event) => {
-                if (!canCollapse) return;
-                try { event.currentTarget.focus(); } catch (_) { /* ignore */ }
-                turnProcess.setOpen(!open);
+            h('div', { className: 'dsh-sync-turn-proc-row' },
+              h('button', {
+                type: 'button',
+                className: 'dsh-sync-turn-proc',
+                'data-open': open || undefined,
+                'data-turn-process': nodeData.turn,
+                'data-turn-process-messages': nodeData.messageCount,
+                'data-turn-process-tool-calls': nodeData.toolCallCount,
+                'data-turn-process-subagents': nodeData.subagentCount,
+                disabled: !canCollapse,
+                'aria-expanded': turnProcess.hasContent ? open : undefined,
+                onClick: (event) => {
+                  if (!canCollapse) return;
+                  try { event.currentTarget.focus(); } catch (_) { /* ignore */ }
+                  turnProcess.setOpen(!open);
+                },
               },
-            },
-              h('span', { className: 'dsh-sync-turn-proc-left' },
-                h('span', { className: 'dsh-sync-turn-proc-label' },
-                  label,
-                  duration ? duration.map((part, idx) => h('span', { key: idx, className: part.numeric ? 'dsh-sync-turn-proc-num' : undefined }, part.text)) : null
-                ),
-                canCollapse ? CHEVRON_DOWN_ICON() : null
+                h('span', { className: 'dsh-sync-turn-proc-left' },
+                  h('span', { className: 'dsh-sync-turn-proc-label' },
+                    label,
+                    duration ? duration.map((part, idx) => h('span', { key: idx, className: part.numeric ? 'dsh-sync-turn-proc-num' : undefined }, part.text)) : null
+                  ),
+                  canCollapse ? CHEVRON_DOWN_ICON() : null
+                )
               ),
               display ? h('span', {
                 className: 'dsh-sync-turn-model-pill' + (reason === 'error' ? ' is-error' : (stopped ? ' is-stopped' : '')),
