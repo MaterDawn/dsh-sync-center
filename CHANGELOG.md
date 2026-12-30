@@ -2,6 +2,11 @@
 
 All notable changes to `dsh-sync-center` will be documented in this file.
 
+## [2.2.6] - 2026-12-30
+
+### Added
+- **Per-turn AI model pill on every answer header**: tracks the active model per turn via `dsh-sync:model-trace` and `dsh-sync:turn-model` (reading `model/selection`, `request/header`, `request/context`, and `assistant/message.request`, with fallback to `modelSelection` projection), and renders a frosted pill aligned to the right of every settled `turn-process` bar — regardless of whether the turn succeeded (`已完成，用时 ...`), failed (`处理失败`, red accent), or stopped (`已停止`, amber accent). Displays friendly catalog name + reasoning effort badge with full `provider · model · effort` tooltip, adapting cleanly on mobile screens.
+
 ## [2.2.5] - 2026-12-30
 
 ### Fixed

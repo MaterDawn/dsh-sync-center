@@ -743,6 +743,133 @@ window.__ModuleLoader__.load({
 .dsh-sync-prefs-card-info { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
 .dsh-sync-prefs-card-title { font-weight: 600; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .dsh-sync-prefs-card-meta { color: var(--dsw-alias-label-secondary, #6b7280); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.dsh-sync-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+.dsh-sync-turn-proc {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-width: 0;
+  min-height: calc(33px + var(--dsh-content-font-delta, 0px));
+  padding: 0 0 8px;
+  border: none;
+  border-bottom: 0.5px solid var(--dsw-alias-border-l2);
+  background: none;
+  color: var(--dsw-alias-label-tertiary);
+  font: inherit;
+  font-size: var(--dsh-content-font-size, 14px);
+  cursor: pointer;
+  text-align: left;
+  -webkit-user-select: none;
+  user-select: none;
+  transition: color 100ms ease;
+}
+.dsh-sync-turn-proc:disabled { cursor: default; }
+@media (hover: hover) {
+  .dsh-sync-turn-proc:hover:not(:disabled) {
+    color: var(--dsw-alias-label-secondary);
+  }
+}
+.dsh-sync-turn-proc-left {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  flex: 0 1 auto;
+}
+.dsh-sync-turn-proc-label {
+  min-width: 0;
+  overflow: hidden;
+  font-size: inherit;
+  line-height: calc(24px + var(--dsh-content-font-delta, 0px));
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dsh-sync-turn-proc-num {
+  font-family: var(--ds-font-family-code);
+  font-variant-numeric: tabular-nums;
+}
+.dsh-sync-turn-proc-chev {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  margin-left: 4px;
+  color: inherit;
+  transition: transform 100ms ease;
+}
+.dsh-sync-turn-proc[data-open] .dsh-sync-turn-proc-chev { transform: rotate(180deg); }
+.dsh-sync-turn-model-pill {
+  margin-left: auto;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: min(360px, 58%);
+  height: 22px;
+  padding: 0 8px 0 6px;
+  border-radius: 999px;
+  border: 1px solid var(--dsw-alias-border-l2, rgba(0, 0, 0, 0.08));
+  background: color-mix(in srgb, var(--dsw-alias-bg-surface-secondary, rgba(127, 127, 127, 0.08)) 82%, transparent);
+  color: var(--dsw-alias-label-secondary);
+  font-size: 11.5px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  transition: border-color 120ms ease, background 120ms ease;
+}
+.dsh-sync-turn-model-icon {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--dsw-alias-brand-primary, #4d6bfe);
+}
+.dsh-sync-turn-model-pill.is-error {
+  border-color: color-mix(in srgb, #dc2626 24%, var(--dsw-alias-border-l2, transparent));
+  background: color-mix(in srgb, #dc2626 6%, transparent);
+}
+.dsh-sync-turn-model-pill.is-error .dsh-sync-turn-model-icon { color: #dc2626; }
+.dsh-sync-turn-model-pill.is-stopped {
+  border-color: color-mix(in srgb, #d97706 24%, var(--dsw-alias-border-l2, transparent));
+  background: color-mix(in srgb, #d97706 6%, transparent);
+}
+.dsh-sync-turn-model-pill.is-stopped .dsh-sync-turn-model-icon { color: #d97706; }
+.dsh-sync-turn-model-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+  letter-spacing: -0.005em;
+}
+.dsh-sync-turn-model-effort {
+  flex: none;
+  padding-left: 5px;
+  margin-left: 1px;
+  border-left: 1px solid var(--dsw-alias-border-l2, rgba(127, 127, 127, 0.2));
+  font-size: 10.5px;
+  font-family: var(--ds-font-family-code);
+  color: var(--dsw-alias-label-tertiary);
+  opacity: 0.9;
+}
+@media (max-width: 640px) {
+  .dsh-sync-turn-model-pill { max-width: 54%; font-size: 11px; padding: 0 6px 0 5px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .dsh-sync-turn-proc,
+  .dsh-sync-turn-proc-chev,
+  .dsh-sync-turn-model-pill { transition: none; }
+}
 `;
 
     const STYLE_TAG_ID = 'dsh-sync-center-style';
@@ -3338,6 +3465,305 @@ window.__ModuleLoader__.load({
             order: -4,
           }, RemoteScheduleHeaderAction));
         } catch (_) { /* optional slot */ }
+
+        // Per-turn AI model pill on every settled turn header (success, error & stopped).
+        const formatEffortLabel = (effort) => {
+          const e = String(effort || '').trim();
+          if (!e) return '';
+          const lower = e.toLowerCase();
+          if (lower === 'low') return 'Low';
+          if (lower === 'medium') return 'Med';
+          if (lower === 'high') return 'High';
+          if (lower === 'xhigh') return 'XHigh';
+          if (lower === 'max') return 'Max';
+          return e.charAt(0).toUpperCase() + e.slice(1);
+        };
+        const resolveTurnModelDisplay = (groups, info) => {
+          if (!info || !info.model) return null;
+          const prov = String(info.provider || '').trim();
+          const mod = String(info.model || '').trim();
+          let matchedGroup = null;
+          let matchedModel = null;
+          if (Array.isArray(groups)) {
+            if (prov) {
+              matchedGroup = groups.find((g) => g && g.id === prov) || null;
+              if (matchedGroup && Array.isArray(matchedGroup.models)) {
+                matchedModel = matchedGroup.models.find((m) => m && m.id === mod) || null;
+              }
+            }
+            if (!matchedModel) {
+              for (const g of groups) {
+                if (!g || !Array.isArray(g.models)) continue;
+                const hit = g.models.find((m) => m && m.id === mod);
+                if (hit) {
+                  matchedGroup = matchedGroup || g;
+                  matchedModel = hit;
+                  break;
+                }
+              }
+            }
+          }
+          const rawName = (matchedModel && matchedModel.name) ? String(matchedModel.name).trim() : mod;
+          const provName = (matchedGroup && matchedGroup.name) ? String(matchedGroup.name).trim() : prov;
+          const effort = formatEffortLabel(info.reasoningEffort);
+          const title = [provName, rawName, effort].filter(Boolean).join(' · ');
+          return { name: rawName, effort, title };
+        };
+        const formatTurnRunDuration = (ms, t) => {
+          const safeT = (key, fb) => {
+            try {
+              const v = typeof t === 'function' ? t(key) : '';
+              return (v && v !== key) ? v : fb;
+            } catch (_) { return fb; }
+          };
+          const total = Math.max(0, Math.floor(ms / 1000));
+          const hours = Math.floor(total / 3600);
+          const minutes = Math.floor(total / 60) % 60;
+          const seconds = total % 60;
+          const parts = [];
+          if (hours > 0) parts.push({ text: String(hours), numeric: true }, { text: safeT('duration.hourUnit', '小时'), numeric: false });
+          if (total >= 60) parts.push({ text: String(minutes), numeric: true }, { text: safeT('duration.minuteUnit', '分'), numeric: false });
+          parts.push({ text: String(seconds), numeric: true }, { text: safeT('duration.secondUnit', '秒'), numeric: false });
+          return parts;
+        };
+        const MODEL_SPARK_ICON = () => h('svg', { width: 12, height: 12, viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': true },
+          h('path', { d: 'M8 1.5l1.55 4.2L13.75 7.25l-4.2 1.55L8 13l-1.55-4.2L2.25 7.25l4.2-1.55L8 1.5z', stroke: 'currentColor', strokeWidth: 1.35, strokeLinejoin: 'round' })
+        );
+        const CHEVRON_DOWN_ICON = () => h('svg', { className: 'dsh-sync-turn-proc-chev', width: 14, height: 14, viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': true },
+          h('path', { d: 'M4 6l4 4 4-4', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round' })
+        );
+
+        const uiConv = ctx.get && ctx.get('uiConversation');
+        if (uiConv && uiConv.events && typeof uiConv.events.register === 'function') {
+          try {
+            uiConv.events.register({
+              kind: 'dsh-sync:model-trace',
+              match: {
+                'model/selection': (event) => (event && event.data && event.data.model ? { id: 'mt:' + event.seq, role: 'start' } : null),
+                'request/header': (event) => {
+                  const cfg = event && event.data && (event.data.header && event.data.header.config ? event.data.header.config : event.data.header);
+                  return (cfg && cfg.model) ? { id: 'mt:' + event.seq, role: 'start' } : null;
+                },
+                'request/context': (event) => (event && event.data && event.data.model ? { id: 'mt:' + event.seq, role: 'start' } : null),
+                'assistant/message': (event) => (event && event.data && event.data.request && event.data.request.model ? { id: 'mt:' + event.seq, role: 'start' } : null),
+              },
+              start(_context, match, reader) {
+                const prevEntry = reader && typeof reader.previous === 'function' ? reader.previous('dsh-sync:model-trace') : null;
+                const prev = prevEntry && prevEntry.state ? prevEntry.state : null;
+                const ev = match && match.event ? match.event : {};
+                const d = ev.data || {};
+                if (ev.type === 'model/selection') {
+                  return {
+                    provider: String(d.provider || '').trim(),
+                    model: String(d.model || '').trim(),
+                    reasoningEffort: String(d.reasoningEffort || '').trim(),
+                  };
+                }
+                if (ev.type === 'request/header') {
+                  const cfg = (d.header && d.header.config) ? d.header.config : (d.header || {});
+                  const provider = String(cfg.provider || (prev && prev.provider) || '').trim();
+                  const model = String(cfg.model || (prev && prev.model) || '').trim();
+                  const same = Boolean(prev && prev.provider === provider && prev.model === model);
+                  const reasoningEffort = String(cfg.reasoningEffort || (same ? (prev.reasoningEffort || '') : '')).trim();
+                  return { provider, model, reasoningEffort };
+                }
+                if (ev.type === 'request/context') {
+                  const provider = String(d.provider || '').trim();
+                  const model = String(d.model || '').trim();
+                  const same = Boolean(prev && prev.provider === provider && prev.model === model);
+                  const reasoningEffort = same ? String(prev.reasoningEffort || '').trim() : '';
+                  return { provider, model, reasoningEffort };
+                }
+                if (ev.type === 'assistant/message') {
+                  const req = d.request || {};
+                  const provider = String(req.provider || (prev && prev.provider) || '').trim();
+                  const model = String(req.model || (prev && prev.model) || '').trim();
+                  const same = Boolean(prev && prev.provider === provider && prev.model === model);
+                  const reasoningEffort = String(req.reasoningEffort || (same ? (prev.reasoningEffort || '') : '')).trim();
+                  return { provider, model, reasoningEffort };
+                }
+                return prev || { provider: '', model: '', reasoningEffort: '' };
+              },
+              update(context) { return context.state; },
+            });
+          } catch (_) { /* ignore duplicate registration on live reload */ }
+
+          try {
+            uiConv.events.register({
+              kind: 'dsh-sync:turn-model',
+              match: {
+                'turn/end': (event) => (event && event.data && typeof event.data.turn === 'number' ? { id: 'tm:' + event.data.turn, role: 'start' } : null),
+              },
+              start(_context, match, reader) {
+                const tracedEntry = reader && typeof reader.previous === 'function' ? reader.previous('dsh-sync:model-trace') : null;
+                const traced = tracedEntry && tracedEntry.state ? tracedEntry.state : null;
+                return {
+                  turn: match.event.data.turn,
+                  provider: traced ? (traced.provider || '') : '',
+                  model: traced ? (traced.model || '') : '',
+                  reasoningEffort: traced ? (traced.reasoningEffort || '') : '',
+                };
+              },
+              update(context) { return context.state; },
+              buildLocationData(context, scope, previous) {
+                if (scope !== 'turn') return null;
+                const st = context && context.state;
+                if (!st || !st.model) return null;
+                if (previous
+                  && previous.kind === 'turn'
+                  && previous.turn === st.turn
+                  && previous.key === 'dsh-sync-turn-model'
+                  && previous.value
+                  && previous.value.provider === st.provider
+                  && previous.value.model === st.model
+                  && previous.value.reasoningEffort === st.reasoningEffort) {
+                  return previous;
+                }
+                return {
+                  kind: 'turn',
+                  turn: st.turn,
+                  key: 'dsh-sync-turn-model',
+                  value: { provider: st.provider, model: st.model, reasoningEffort: st.reasoningEffort },
+                };
+              },
+            });
+          } catch (_) { /* ignore duplicate registration on live reload */ }
+        }
+
+        function TurnProcessWithModelView(props) {
+          const node = props && props.node;
+          const turnProcess = props && props.turnProcess;
+          const t = props && props.t;
+          const sessionId = props && props.sessionId;
+          const [catalogGroups, setCatalogGroups] = useState(() => {
+            try {
+              const md = ctx.get && ctx.get('modelDirectories');
+              const snap = md && md.catalogState && typeof md.catalogState.getSnapshot === 'function' ? md.catalogState.getSnapshot() : null;
+              return (snap && Array.isArray(snap.groups)) ? snap.groups : [];
+            } catch (_) { return []; }
+          });
+
+          useEffect(() => {
+            ensureStyle();
+            let unsub = null;
+            try {
+              const md = ctx.get && ctx.get('modelDirectories');
+              const cs = md && md.catalogState;
+              if (cs && typeof cs.subscribe === 'function') {
+                const sync = () => {
+                  try {
+                    const snap = cs.getSnapshot();
+                    if (snap && Array.isArray(snap.groups)) setCatalogGroups(snap.groups);
+                  } catch (_) { /* ignore */ }
+                };
+                sync();
+                unsub = cs.subscribe(sync);
+              }
+            } catch (_) { /* ignore */ }
+            return () => { if (typeof unsub === 'function') { try { unsub(); } catch (_) { /* ignore */ } } };
+          }, []);
+
+          if (!turnProcess) return null;
+          const turn = (node && node.location && (node.location.kind === 'turn' || node.location.kind === 'step'))
+            ? node.location.turn
+            : undefined;
+          if (!turn || turn.status !== 'closed') return null;
+          const open = !turnProcess.foldable || turnProcess.open;
+          const reason = turn.end && turn.end.data && turn.end.data.reason ? turn.end.data.reason.kind : undefined;
+          const stopped = reason === 'aborted' || reason === 'interrupted';
+          const alwaysOpen = turn.status === 'open' || reason === 'aborted' || reason === 'interrupted' || reason === 'error';
+          const canCollapse = Boolean(turnProcess.foldable && turnProcess.hasContent && !alwaysOpen);
+          const elapsedMs = (turn.start && turn.end && typeof turn.start.time === 'number' && typeof turn.end.time === 'number')
+            ? Math.max(1000, turn.end.time - turn.start.time)
+            : undefined;
+          const duration = (elapsedMs === undefined || stopped || reason === 'error')
+            ? undefined
+            : formatTurnRunDuration(elapsedMs, t);
+          const safeText = (key, fb) => {
+            try {
+              const v = typeof t === 'function' ? t(key) : '';
+              return (v && v !== key) ? v : fb;
+            } catch (_) { return fb; }
+          };
+          const label = stopped
+            ? safeText('message.stopped', '已停止')
+            : reason === 'error'
+              ? safeText('message.turnProcess.failed', '处理失败')
+              : duration === undefined
+                ? safeText('message.turnProcess.worked', '已完成')
+                : safeText('message.turnProcess.took', '已完成，用时 ');
+          const announcement = stopped
+            ? safeText('message.stopped', '已停止')
+            : reason === 'error'
+              ? safeText('message.turnProcess.failed', '处理失败')
+              : safeText('message.turnProcess.worked', '已完成');
+
+          let turnModel = null;
+          try {
+            if (turn.data && typeof turn.data.get === 'function') {
+              turnModel = turn.data.get('dsh-sync-turn-model') || null;
+            }
+          } catch (_) { turnModel = null; }
+          if (!turnModel || !turnModel.model) {
+            try {
+              const sessionsSvc = ctx.get && ctx.get('sessions');
+              const binding = sessionsSvc && typeof sessionsSvc.binding === 'function' && sessionId ? sessionsSvc.binding(sessionId) : null;
+              const face = binding && binding.session && binding.session.projections && typeof binding.session.projections.faceOf === 'function'
+                ? binding.session.projections.faceOf('modelSelection')
+                : null;
+              const ms = face && typeof face.getSnapshot === 'function' ? face.getSnapshot() : null;
+              const pick = (ms && ms.lastUsed && ms.lastUsed.model) ? ms.lastUsed : (ms && ms.pending && ms.pending.model ? ms.pending : null);
+              if (pick) turnModel = pick;
+            } catch (_) { /* ignore */ }
+          }
+          const display = turnModel && turnModel.model ? resolveTurnModelDisplay(catalogGroups, turnModel) : null;
+          const nodeData = (node && node.data) || {};
+
+          return h(React.Fragment, null,
+            h('span', { className: 'dsh-sync-sr-only', role: 'status', 'aria-live': 'polite', 'aria-atomic': 'true' }, announcement),
+            h('button', {
+              type: 'button',
+              className: 'dsh-sync-turn-proc',
+              'data-open': open || undefined,
+              'data-turn-process': nodeData.turn,
+              'data-turn-process-messages': nodeData.messageCount,
+              'data-turn-process-tool-calls': nodeData.toolCallCount,
+              'data-turn-process-subagents': nodeData.subagentCount,
+              disabled: !canCollapse,
+              'aria-expanded': turnProcess.hasContent ? open : undefined,
+              onClick: (event) => {
+                if (!canCollapse) return;
+                try { event.currentTarget.focus(); } catch (_) { /* ignore */ }
+                turnProcess.setOpen(!open);
+              },
+            },
+              h('span', { className: 'dsh-sync-turn-proc-left' },
+                h('span', { className: 'dsh-sync-turn-proc-label' },
+                  label,
+                  duration ? duration.map((part, idx) => h('span', { key: idx, className: part.numeric ? 'dsh-sync-turn-proc-num' : undefined }, part.text)) : null
+                ),
+                canCollapse ? CHEVRON_DOWN_ICON() : null
+              ),
+              display ? h('span', {
+                className: 'dsh-sync-turn-model-pill' + (reason === 'error' ? ' is-error' : (stopped ? ' is-stopped' : '')),
+                title: display.title,
+              },
+                h('span', { className: 'dsh-sync-turn-model-icon' }, MODEL_SPARK_ICON()),
+                h('span', { className: 'dsh-sync-turn-model-name' }, display.name),
+                display.effort ? h('span', { className: 'dsh-sync-turn-model-effort' }, display.effort) : null
+              ) : null
+            )
+          );
+        }
+
+        try {
+          ctx.slots.inject('conversation.chat.node', () => ctx.slots.register({
+            name: 'conversation.chat.node',
+            key: 'turn-process',
+            locale: 'chat',
+            priority: 10,
+          }, TurnProcessWithModelView));
+        } catch (_) { /* optional slot on minimal shells */ }
       },
     };
   },

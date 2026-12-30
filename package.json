@@ -1,6 +1,6 @@
 {
   "name": "dsh-sync-center",
-  "version": "2.2.5",
+  "version": "2.2.6",
   "type": "module",
   "description": "Multi-node Hub-and-Spoke real-time sync for DeepSeek Harness: one public coordinator hub with N child nodes, UI settings, session/frame mirroring, offline failover, cross-node tasks, memory, skills, models, schedules and plugins.",
   "author": "MaterDawn",
@@ -61,6 +61,8 @@
         "@deepseek-ai/dsh-client-ui-settings",
         "@deepseek-ai/dsh-client-ui-sidebar",
         "@deepseek-ai/dsh-client-ui-conversation",
+        "@deepseek-ai/dsh-client-ui-chat",
+        "@deepseek-ai/dsh-client-ui-model-selection",
         "@deepseek-ai/dsh-client-ui-workspace",
         "@deepseek-ai/dsh-api-workspace-controller",
         "@deepseek-ai/dsh-api-session-controller"
