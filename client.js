@@ -3612,7 +3612,7 @@ window.__ModuleLoader__.load({
                 if (previous
                   && previous.kind === 'turn'
                   && previous.turn === st.turn
-                  && previous.key === 'dsh-sync-turn-model'
+                  && previous.key === 'dsh-sync:turn-model'
                   && previous.value
                   && previous.value.provider === st.provider
                   && previous.value.model === st.model
@@ -3622,7 +3622,7 @@ window.__ModuleLoader__.load({
                 return {
                   kind: 'turn',
                   turn: st.turn,
-                  key: 'dsh-sync-turn-model',
+                  key: 'dsh-sync:turn-model',
                   value: { provider: st.provider, model: st.model, reasoningEffort: st.reasoningEffort },
                 };
               },
@@ -3701,7 +3701,7 @@ window.__ModuleLoader__.load({
           let turnModel = null;
           try {
             if (turn.data && typeof turn.data.get === 'function') {
-              turnModel = turn.data.get('dsh-sync-turn-model') || null;
+              turnModel = turn.data.get('dsh-sync:turn-model') || null;
             }
           } catch (_) { turnModel = null; }
           if (!turnModel || !turnModel.model) {
@@ -3761,7 +3761,7 @@ window.__ModuleLoader__.load({
             name: 'conversation.chat.node',
             key: 'turn-process',
             locale: 'chat',
-            priority: 10,
+            priority: -10,
           }, TurnProcessWithModelView));
         } catch (_) { /* optional slot on minimal shells */ }
       },

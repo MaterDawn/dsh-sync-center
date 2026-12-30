@@ -2,6 +2,13 @@
 
 All notable changes to `dsh-sync-center` will be documented in this file.
 
+## [2.2.7] - 2026-12-30
+
+### Fixed
+- **Fix turn model pill not rendering on settled turns**:
+  - Changed `conversation.chat.node` (`key: 'turn-process'`) registration from `priority: 10` to `priority: -10` so `TurnProcessWithModelView` shadows the built-in `TurnProcessNodeView` (`priority: 0`, lowest priority wins).
+  - Unified `dsh-sync:turn-model` location data key from `'dsh-sync-turn-model'` to `'dsh-sync:turn-model'` to satisfy `ConversationAssembler`'s `data.key === context.kind` assertion.
+
 ## [2.2.6] - 2026-12-30
 
 ### Added
