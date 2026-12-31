@@ -2,6 +2,12 @@
 
 All notable changes to `dsh-sync-center` will be documented in this file.
 
+## [2.2.11] - 2026-12-31
+
+### Fixed
+- **Prevent duplicate proxy workspaces caused by synthetic `*:unfiled` folders**: `proxyDirForFolder()` now filters real remote folders (`workspaceId && path && !isProxy`) instead of counting `*:unfiled`, pins already-bound proxy folders and the primary remote folder to the legacy directory (`remote-workspaces/<hostId>`), and keeps secondary real workspaces in per-workspace directories.
+- **Auto-prune empty duplicate proxy workspaces**: `ensureProxyWorkspaces()` now automatically removes empty orphaned proxy workspaces (`sessionIds.length === 0`) belonging to active remote hosts and deletes their empty directories.
+
 ## [2.2.10] - 2026-12-30
 
 ### Changed

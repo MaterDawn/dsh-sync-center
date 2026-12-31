@@ -698,6 +698,49 @@ try {
   assert.equal(healedCalled, 1);
   shCenter.dispose();
 
+  // v2.2.11: proxyDirForFolder ignores synthetic *:unfiled folders, pins primary folder to legacyDir,
+  // and ensureProxyWorkspaces auto-prunes empty duplicate proxy workspaces.
+  const pxHome = join(homeA, 'px-home');
+  const pxLegacy = join(pxHome, 'dsh-sync', 'remote-workspaces', 'server');
+  const pxDup = join(pxHome, 'dsh-sync', 'remote-workspaces', 'server-ws1');
+  mkd(pxLegacy, { recursive: true });
+  mkd(pxDup, { recursive: true });
+  const pxWorkspaces = new Map([
+    ['ws-legacy', { id: 'ws-legacy', title: '服务器任务', path: pxLegacy, sessionIds: ['session-keep-1'], async setTitle(t) { this.title = t; } }],
+    ['ws-dup', { id: 'ws-dup', title: '服务器任务', path: pxDup, sessionIds: [], async setTitle(t) { this.title = t; } }],
+  ]);
+  const deletedWsIds = [];
+  const pxRegistry = {
+    list: () => [...pxWorkspaces.values()],
+    get: (id) => pxWorkspaces.get(id),
+    async create(dir, title) {
+      const id = `ws-new-${pxWorkspaces.size + 1}`;
+      const ws = { id, title, path: dir, sessionIds: [], async setTitle(t) { this.title = t; } };
+      pxWorkspaces.set(id, ws);
+      return ws;
+    },
+    async insertBefore() {},
+    async delete(id) { deletedWsIds.push(id); pxWorkspaces.delete(id); },
+  };
+  const pxCenter = makeCenter(pxHome, { instanceId: 'pc', role: 'node', displayName: 'PC' });
+  pxCenter.ctx.workspaceRegistry = pxRegistry;
+  pxCenter.folders.set('server:ws1', { key: 'server:ws1', hostId: 'server', workspaceId: 'ws1', path: '/srv/ws1', title: '服务器任务', order: 0, isProxy: false });
+  pxCenter.folders.set('server:unfiled', { key: 'server:unfiled', hostId: 'server', workspaceId: null, path: '', title: '未归类', order: 9999, isProxy: false });
+  assert.equal(pxCenter.proxyDirForFolder(pxCenter.folders.get('server:ws1')), pxLegacy, 'unfiled folder must not force multiDir');
+  await pxCenter.ensureProxyWorkspaces();
+  assert.deepEqual(deletedWsIds, ['ws-dup'], 'empty duplicate proxy workspace must be pruned');
+  assert.equal(pxWorkspaces.has('ws-legacy'), true, 'legacy workspace with sessions must be preserved');
+  assert.equal(existsSync(pxDup), false, 'empty duplicate directory must be removed');
+  assert.equal(pxCenter.proxyWorkspacesByFolderKey.get('server:ws1')?.localWorkspaceId, 'ws-legacy');
+
+  // Adding a 2nd real workspace on server keeps the 1st pinned to legacyDir and gives the 2nd a multiDir
+  pxCenter.folders.set('server:ws2', { key: 'server:ws2', hostId: 'server', workspaceId: 'ws2', path: '/srv/ws2', title: '第二工作区', order: 1, isProxy: false });
+  await pxCenter.ensureProxyWorkspaces();
+  assert.equal(pxCenter.proxyWorkspacesByFolderKey.get('server:ws1')?.localProxyPath, pxLegacy);
+  assert.equal(pxCenter.proxyWorkspacesByFolderKey.get('server:ws2')?.localProxyPath, join(pxHome, 'dsh-sync', 'remote-workspaces', 'server-ws2'));
+  assert.equal(pxWorkspaces.size, 2);
+  pxCenter.dispose();
+
   center.dispose();
   centerB.dispose();
   console.log('v210-perf-context-ui.test.mjs: PASS');
